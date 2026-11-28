@@ -1,0 +1,125 @@
+<title>タービンの式の数値</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 1 段組の読み物．図は幅いっぱい，図ごとに「何が見えるか」を 1 行で先に書く */
+:root{--bg:#f9f9f9;--surf:#ffffff;--fg:#191919;--mute:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--soft:#eef1f4;--accent:#1757ac;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--crit:#dc3c3d;
+  --body:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.8;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 56px}
+main{max-width:46rem;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.55rem;line-height:1.35;margin:0;text-wrap:balance}
+h2{font-size:1.15rem;line-height:1.5;margin:22px 0 0;padding-top:18px;border-top:1px solid var(--axis);text-wrap:balance}
+p,ul{margin:0}ul{padding-left:1.4em;display:flex;flex-direction:column;gap:4px}
+.lead,small,.note{color:var(--mute)}.note{font-size:.9rem}
+.fig{background:var(--surf);border:1px solid var(--grid);border-radius:6px;padding:12px 10px 8px;position:relative}
+.fig svg{display:block;width:100%;height:auto;font-family:var(--body)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.85rem;color:var(--mute);padding:0 6px 6px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.tip{position:absolute;pointer-events:none;background:var(--surf);border:1px solid var(--axis);border-radius:4px;padding:6px 9px;font-size:.8rem;line-height:1.5;
+  font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.tip b{font-weight:600}.tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.eq{overflow-x:auto;padding:4px 0}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:30rem;font-size:.88rem;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--grid)}th{background:var(--soft);font-weight:600}
+th:first-child,td:first-child{text-align:left}
+details summary{cursor:pointer;color:var(--accent)}
+.q{background:var(--soft);border-left:3px solid var(--accent);padding:14px 16px}
+mjx-container{color:var(--fg)}
+</style>
+<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']]},svg:{fontCache:'global'}};</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
+<main>
+<h1>タービンの式を数値にするとどう見えるか</h1>
+<p class="lead">翼車の径 45 mm，入口のよどみ温度 1173 K（900 °C），出口の圧力 110 kPa，比熱比 1.33．面積と効率の定数は説明のために置いた値で，特定の過給機のデータではない．横軸はどれも膨張比 \(p_{03}/p_4\)．</p>
+
+<h2>1. 流量：膨張比 1.9 のあたりで頭打ちになる</h2>
+<p>スクロールの出口の絞り（有効な面積の合計 5.0 cm²）と，翼車の絞り（4.0 cm²）の直列．青は流量そのもの，橙は入口の状態で割った流量 \(\dot m_t\sqrt{T_{03}}/p_{03}\)（map の横並びの比較に使う量．ここでは最大を 1 として示す）．</p>
+<div class="fig" id="g1"></div>
+<ul>
+<li>膨張比 2.5 で 0.111 kg/s．2.0 L 級の全開の排気（0.13 kg/s 程度）の大半が通り，残りが wastegate を通る大きさ．</li>
+<li>翼車の絞りが音速に達すると（膨張比 1.9），入口の状態で割った流量は一定になる．実物ではもう少し高い膨張比まで増え続け，回転数でも変わる（面積を一定とした割り切り）．</li>
+</ul>
+
+<h2>2. 効率：速度比で決まるので，膨張比と回転数の組で山が動く</h2>
+<p>速度比 \(\nu=U/C_s\)（\(U\) は翼の先端の周速，\(C_s\) は等エントロピーで膨張したときの速度）の 2 次式．最大 0.70，最大になる速度比 0.65 と置いた．</p>
+<div class="fig" id="g2"></div>
+<ul>
+<li>排気の脈動の山（膨張比が高い瞬間）では速度比が下がり，効率が落ちる．たとえば 120 000 rpm では，膨張比 1.5 で 0.68，3.0 で 0.55．</li>
+<li>膨張比が低く回転が高いと，効率は 0 になる（200 000 rpm，膨張比 1.2）．式は 0 で止めている．</li>
+</ul>
+
+<h2>3. 仕事率：コンプレッサが要る分とつり合う桁</h2>
+<p>破線は，コンプレッサが 160 000 rpm・0.12 kg/s で要る仕事率 19.4 kW（承認された式で，説明用の定数のとき）．</p>
+<div class="fig" id="g3"></div>
+<ul>
+<li>160 000 rpm では，膨張比 2.4 のあたりでつり合う．背圧（タービンの入口の圧力）が 265 kPa 程度ということで，この級の機関の全開として桁は合う．</li>
+</ul>
+
+<h2>4. お聞きしたいこと（はい／いいえ）</h2>
+<div class="q"><p>タービンを，この形（流量は 2 つの絞りの直列，効率は速度比の 2 次式）で，定数は利用者が変えられる設定として，R-26 を承認してよいですか？</p></div>
+<p class="note">効率の 2 次式は，広く使われる形だが，出典を開いて確かめられていない．</p>
+</main>
+<script>
+const g=1.33,R=287,cp=g*R/(g-1),T=1173,p4=110e3,Dt=0.045,An2=5.0e-4,Ar=4.0e-4,emax=0.70,nuo=0.65;
+const rc=(2/(g+1))**(g/(g-1));
+const F=r=>{r=Math.max(r,rc);return Math.sqrt(Math.max(2*g/(g-1)*(r**(2/g)-r**((g+1)/g)),0))};
+function mdot(er){const p03=er*p4;let lo=p4,hi=p03,b=0;for(let i=0;i<60;i++){const pm=(lo+hi)/2,a=An2*p03/Math.sqrt(R*T)*F(pm/p03);b=Ar*pm/Math.sqrt(R*T)*F(p4/pm);if(a>b)lo=pm;else hi=pm}return b}
+const dhs=er=>cp*T*(1-er**(-(g-1)/g));
+const eta=(er,N)=>{const U=0.5*Dt*N*2*Math.PI/60,nu=U/Math.sqrt(2*dhs(er));return Math.max(emax*(1-((nu-nuo)/nuo)**2),0)};
+const mfpMax=mdot(3.5)/3.5;
+const NS='http://www.w3.org/2000/svg';
+function el(n,a,p,t){const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;p&&p.appendChild(e);return e}
+function chart(id,o){
+  const host=document.getElementById(id),Wd=720,Ht=o.h||380,L=58,R=o.right||20,T=16,B=46;
+  const lg=document.createElement('div');lg.className='legend';
+  o.series.forEach(s=>{const d=document.createElement('span');d.innerHTML='<i style="background:var('+s.c+')"></i>'+s.name;lg.appendChild(d)});host.appendChild(lg);
+  const svg=el('svg',{viewBox:`0 0 ${Wd} ${Ht}`,role:'img','aria-label':o.label},null);host.appendChild(svg);
+  const X=x=>L+(x-o.x0)/(o.x1-o.x0)*(Wd-L-R),Y=y=>Ht-B-(y-o.y0)/(o.y1-o.y0)*(Ht-T-B);
+  o.yt.forEach(v=>{el('line',{x1:L,x2:Wd-R,y1:Y(v),y2:Y(v),stroke:'var(--grid)','stroke-width':1},svg);
+    el('text',{x:L-8,y:Y(v)+4,'text-anchor':'end','font-size':13,fill:'var(--mute)'},svg,o.yf?o.yf(v):v)});
+  o.xt.forEach(v=>el('text',{x:X(v),y:Ht-B+18,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},svg,v.toFixed(1)));
+  el('line',{x1:L,x2:Wd-R,y1:Ht-B,y2:Ht-B,stroke:'var(--axis)','stroke-width':1},svg);
+  el('text',{x:(L+Wd-R)/2,y:Ht-8,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},svg,o.xlabel);
+  el('text',{x:14,y:(T+Ht-B)/2,'text-anchor':'middle','font-size':13,fill:'var(--mute)',transform:`rotate(-90 14 ${(T+Ht-B)/2})`},svg,o.ylabel);
+  (o.refs||[]).forEach(r=>{el('line',{x1:L,x2:Wd-R,y1:Y(r.y),y2:Y(r.y),stroke:'var('+(r.c||'--axis')+')','stroke-width':1.5,'stroke-dasharray':'2 4'},svg);
+    el('text',r.left?{x:L+6,y:Y(r.y)+16,'text-anchor':'start','font-size':12,fill:'var(--mute)'}:{x:Wd-R-4,y:Y(r.y)-6,'text-anchor':'end','font-size':12,fill:'var(--mute)'},svg,r.t)});
+  const n=440,dx=(o.x1-o.x0)/n;
+  o.series.forEach(s=>{
+    // 条件（dash）が変わる所で線を分ける
+    let seg=[],dash=null;const flush=()=>{if(seg.length>1)el('polyline',{points:seg.join(' '),fill:'none',stroke:'var('+s.c+')','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round','stroke-dasharray':dash?'5 5':'none'},svg)};
+    for(let i=0;i<=n;i++){const x=o.x0+i*dx,y=s.f(x);if(y<o.y0||y>o.y1){flush();seg=[];continue}
+      const d=s.dash?s.dash(x):false;if(dash!==null&&d!==dash&&seg.length){const last=seg[seg.length-1];flush();seg=[last]}dash=d;seg.push(X(x).toFixed(1)+','+Y(y).toFixed(1))}
+    flush();
+    (s.dots||[]).forEach(x=>el('circle',{cx:X(x),cy:Y(s.f(x)),r:5,fill:'var('+s.c+')',stroke:'var(--surf)','stroke-width':2},svg));
+    if(s.lab)el('text',{x:X(s.lab[0])+(s.lab[2]||0),y:Y(s.lab[1]),'font-size':13,'font-weight':600,fill:'var(--fg)','text-anchor':s.lab[3]||'start'},svg,s.short||s.name);
+  });
+  // ホバー：縦線と値
+  const cross=el('line',{y1:T,y2:Ht-B,stroke:'var(--axis)','stroke-width':1,visibility:'hidden'},svg);
+  const tip=document.createElement('div');tip.className='tip';tip.hidden=true;host.appendChild(tip);
+  const move=ev=>{const r=svg.getBoundingClientRect(),px=(ev.clientX-r.left)/r.width*Wd;let x=o.x0+(px-L)/(Wd-L-R)*(o.x1-o.x0);
+    if(x<o.x0||x>o.x1){leave();return}x=Math.round(x*20)/20;
+    cross.setAttribute('x1',X(x));cross.setAttribute('x2',X(x));cross.setAttribute('visibility','visible');
+    tip.innerHTML='<b>膨張比 '+x.toFixed(2)+'</b><br>'+o.series.map(s=>'<i style="background:var('+s.c+')"></i>'+(s.short||s.name)+'：'+o.fmt(s.f(x))).join('<br>');
+    tip.hidden=false;const hr=host.getBoundingClientRect();let lx=ev.clientX-hr.left+14;if(lx+tip.offsetWidth>hr.width-4)lx=ev.clientX-hr.left-tip.offsetWidth-14;
+    tip.style.left=Math.max(4,lx)+'px';tip.style.top='44px'};
+  const leave=()=>{cross.setAttribute('visibility','hidden');tip.hidden=true};
+  svg.addEventListener('pointermove',move);svg.addEventListener('pointerdown',move);svg.addEventListener('pointerleave',leave);
+}
+
+const speeds=[[80e3,'--s1'],[120e3,'--s2'],[160e3,'--s3'],[200e3,'--s4']];
+const xt=[1.0,1.5,2.0,2.5,3.0,3.5];
+chart('g1',{label:'タービンの流量',xlabel:'膨張比 p03 / p4',x0:1,x1:3.5,y0:0,y1:1.2,xt,yt:[0,0.2,0.4,0.6,0.8,1.0,1.2],yf:v=>v.toFixed(1),ylabel:'基準で割った値 [–]',h:340,fmt:v=>v.toFixed(3),
+  series:[{name:'流量 ÷ 0.2 kg/s',short:'流量 ÷ 0.2 kg/s',c:'--s1',f:er=>mdot(er)/0.2,lab:[3.05,0.58,0]},
+          {name:'入口の状態で割った流量（最大を 1）',short:'入口の状態で割った流量',c:'--s2',f:er=>mdot(er)/er/mfpMax,lab:[2.3,1.07,0]}]});
+chart('g2',{label:'タービンの効率',xlabel:'膨張比 p03 / p4',x0:1,x1:3.5,y0:0,y1:0.8,xt,yt:[0,0.2,0.4,0.6,0.8],yf:v=>v.toFixed(1),ylabel:'効率 η_t',h:360,fmt:v=>'η_t = '+v.toFixed(2),
+  series:speeds.map(([N,c],i)=>({name:(N/1000)+' 000 rpm',c,f:er=>eta(er,N),lab:[3.5,eta(3.5,N)+0.012,-4,'end']}))});
+chart('g3',{label:'タービンの仕事率',xlabel:'膨張比 p03 / p4',x0:1,x1:3.5,y0:0,y1:40,xt,yt:[0,10,20,30,40],ylabel:'仕事率 [kW]',h:360,fmt:v=>v.toFixed(1)+' kW',
+  refs:[{y:19.4,t:'コンプレッサが要る分 19.4 kW',left:true}],
+  series:speeds.map(([N,c])=>({name:(N/1000)+' 000 rpm',c,f:er=>eta(er,N)*mdot(er)*dhs(er)/1e3,lab:[3.5,eta(3.5,N)*mdot(3.5)*dhs(3.5)/1e3+(N>180e3?1.2:N>140e3?-2.4:0.9),-4,'end']}))});
+</script>

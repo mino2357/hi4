@@ -172,7 +172,7 @@
 
 | ファイル | 字数 |
 | :--- | ---: |
-| `CLAUDE.md` | 4565 |
+| `CLAUDE.md` | 4742 |
 | `README.md` | 372 |
 | `tools/dev/decide.js` | 2373 |
 | `tools/dev/docs.js` | 6164 |
@@ -185,6 +185,7 @@
 | `docs/changes/2026-11-27-scope-decisions.md` | 1568 |
 | `docs/changes/2026-11-28-catalyst.md` | 2241 |
 | `docs/changes/2026-11-28-combustion-duration.md` | 1389 |
+| `docs/changes/2026-11-28-handover.md` | 3155 |
 | `docs/changes/2026-11-28-model-pilot.md` | 7249 |
 | `docs/changes/2026-11-28-sound-loss-vehicle.md` | 1381 |
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |

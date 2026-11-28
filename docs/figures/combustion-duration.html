@@ -1,0 +1,132 @@
+<title>燃焼の期間の数値</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 1 段組の読み物．図は幅いっぱい，図ごとに「何が見えるか」を 1 行で先に書く */
+:root{--bg:#f9f9f9;--surf:#ffffff;--fg:#191919;--mute:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--soft:#eef1f4;--accent:#1757ac;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--crit:#dc3c3d;
+  --body:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.8;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 56px}
+main{max-width:46rem;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.55rem;line-height:1.35;margin:0;text-wrap:balance}
+h2{font-size:1.15rem;line-height:1.5;margin:22px 0 0;padding-top:18px;border-top:1px solid var(--axis);text-wrap:balance}
+p,ul{margin:0}ul{padding-left:1.4em;display:flex;flex-direction:column;gap:4px}
+.lead,small,.note{color:var(--mute)}.note{font-size:.9rem}
+.fig{background:var(--surf);border:1px solid var(--grid);border-radius:6px;padding:12px 10px 8px;position:relative}
+.fig svg{display:block;width:100%;height:auto;font-family:var(--body)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.85rem;color:var(--mute);padding:0 6px 6px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.tip{position:absolute;pointer-events:none;background:var(--surf);border:1px solid var(--axis);border-radius:4px;padding:6px 9px;font-size:.8rem;line-height:1.5;
+  font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.tip b{font-weight:600}.tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.eq{overflow-x:auto;padding:4px 0}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:30rem;font-size:.88rem;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--grid)}th{background:var(--soft);font-weight:600}
+th:first-child,td:first-child{text-align:left}
+details summary{cursor:pointer;color:var(--accent)}
+.q{background:var(--soft);border-left:3px solid var(--accent);padding:14px 16px}
+mjx-container{color:var(--fg)}
+</style>
+<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']]},svg:{fontCache:'global'}};</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
+<main>
+<h1>燃焼の期間の式を数値にするとどう見えるか</h1>
+<p class="lead">内径 86 mm，行程 86 mm．点火の時点の未燃部を 700 K，2 MPa と置いた．定数は，3000 rpm・既燃ガスの割合 0.05 で「着火遅れ 15°CA，燃焼の期間 40°CA」になるように置いた値で，特定の機関のデータではない．</p>
+
+<h2>1. 式</h2>
+<p>層流燃焼速度 \(S_L\)（Metghalchi と Keck の相関式．\(\phi\) は当量比，\(T_u\)，\(p\) は点火の時点の未燃部の温度と圧力，\(x_{b,IVC}\) は吸気弁が閉じた時点の既燃ガスの割合）：</p>
+<div class="eq">\[S_L=\max\!\big(B_m+B_2(\phi-\phi_m)^2,\ 0\big)\left(\frac{T_u}{T_{ref}}\right)^{2.18-0.8(\phi-1)}\left(\frac{p}{p_{ref}}\right)^{-0.16+0.22(\phi-1)}\max\!\big(1-2.1\,x_{b,IVC},\ 0\big)\]</div>
+<p>着火遅れ \(\Delta\theta_d\) と燃焼の期間 \(\Delta\theta_b\)（\(c_m\) は平均ピストン速度，\(\nu_u\) は未燃部の動粘性係数，\(B\) は内径，\(C_d\)，\(C_b\) は設定）：</p>
+<div class="eq">\[\Delta\theta_d=C_d\,G^{1/3},\qquad\Delta\theta_b=C_b\,G^{1/3},\qquad G=\frac{c_m\,\nu_u}{B\,S_L^{2}}\]</div>
+<p>燃える割合 \(\eta_b\) は置かない．燃焼は，Wiebe 関数が終わるか，排気弁が開くか，早いほうで終わる．そのときまでに燃えた割合が \(\eta_b\) になる（出力）．</p>
+
+<h2>2. 層流燃焼速度：既燃ガスが増えると下がり，0.48 で 0 になる</h2>
+<div class="fig" id="c1"></div>
+<ul><li>\(\phi=1\)，既燃ガス 0.05 で 0.94 m/s．当量比 1.13 で最大．0.54 より薄いか，1.72 より濃いと 0（火炎が進まない）．</li></ul>
+
+<h2>3. 燃焼の期間：既燃ガスが増えると，はじめはゆるく，限界の近くで急に延びる</h2>
+<div class="fig" id="c2"></div>
+<ul>
+<li>3000 rpm で，既燃ガス 0.05 → 0.25 で 40 → 61°CA．0.35 で 90°CA．</li>
+<li>回転数には 1/3 乗で効く：既燃ガス 0.05 で，1000 rpm 28°CA，6000 rpm 50°CA．</li>
+</ul>
+
+<h2>4. 燃える割合：部分燃焼から失火まで，連続につながる</h2>
+<p>点火は上死点前 20°CA，排気弁が開くのは上死点後 130°CA とした．</p>
+<div class="fig" id="c3"></div>
+<ul>
+<li>既燃ガスが 0.34（6000 rpm）〜0.42（1000 rpm）を超えると燃え残りが出て，0.48 で何も燃えない（失火）．途中に段差は無い．</li>
+<li>燃え残った燃料は次のサイクルに持ち越されるので，ここからサイクル変動（R-14）が現れる．</li>
+</ul>
+
+<h2>5. 根拠と，確かめていないこと</h2>
+<ul>
+<li>層流燃焼速度：Metghalchi と Keck（1982）．定数は Turns の教科書の gasoline の組（\(B_m=0.2758\) m/s，\(B_2=-0.7834\) m/s，\(\phi_m=1.13\)）．前身の ice_2026 が講義ノートで確かめて使っている式．ただし ice_2026 が付けていた下限（0.05 m/s と 0.15）は外した．外さないと失火が出ない．</li>
+<li>期間の形 \((c_m\nu)^{1/3}(h/S_L)^{2/3}\)：Hires，Tabaczynski，Novak（1978，SAE 780232）の相関式の形として私が覚えているもの．検索で論文があることと，乱れの尺度と層流燃焼速度から作る式であることは確かめたが，式そのものは開いて確かめられていない．</li>
+<li>ice_2026 の式（乱流の速度を足す形）は使わなかった．数値を入れると，層流燃焼速度が 0 になっても期間が 39°CA のままで，既燃ガスに鈍すぎたため．</li>
+</ul>
+
+<h2>6. お聞きしたいこと（はい／いいえ）</h2>
+<div class="q"><p>燃焼の期間と燃える割合を，この形（定数は利用者が変えられる設定）に書き換えてよいですか？</p></div>
+</main>
+<script>
+const Bm=0.2758,B2=-0.7834,pm=1.13,B=0.086,S=0.086,Tu=700,p=2e6,aW=5,mW=2,d2r=Math.PI/180;
+const SL=(phi,xb)=>Math.max(Bm+B2*(phi-pm)**2,0)*(Tu/298)**(2.18-0.8*(phi-1))*(p/101325)**(-0.16+0.22*(phi-1))*Math.max(1-2.1*xb,0);
+const mu=1.716e-5*(Tu/273.15)**1.5*(273.15+110.4)/(Tu+110.4),nu=mu/(p/(287*Tu));
+const G=(N,xb)=>{const cm=2*S*N/60;return cm*nu/(B*SL(1,xb)**2)};
+const G0=G(3000,0.05)**(1/3),Cd=15*d2r/G0,Cb=40*d2r/G0;
+const dd=(N,xb)=>Cd*G(N,xb)**(1/3)/d2r,db=(N,xb)=>Cb*G(N,xb)**(1/3)/d2r;
+const etab=(N,xb)=>{if(SL(1,xb)<=0)return 0;const z=Math.min((130-(-20+dd(N,xb)))/db(N,xb),1);return z>0?(1-Math.exp(-aW*z**(mW+1)))/(1-Math.exp(-aW)):0};
+const NS='http://www.w3.org/2000/svg';
+function el(n,a,p,t){const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;p&&p.appendChild(e);return e}
+function chart(id,o){
+  const host=document.getElementById(id),Wd=720,Ht=o.h||380,L=58,R=o.right||20,T=16,B=46;
+  const lg=document.createElement('div');lg.className='legend';
+  o.series.forEach(s=>{const d=document.createElement('span');d.innerHTML='<i style="background:var('+s.c+')"></i>'+s.name;lg.appendChild(d)});host.appendChild(lg);
+  const svg=el('svg',{viewBox:`0 0 ${Wd} ${Ht}`,role:'img','aria-label':o.label},null);host.appendChild(svg);
+  const X=x=>L+(x-o.x0)/(o.x1-o.x0)*(Wd-L-R),Y=y=>Ht-B-(y-o.y0)/(o.y1-o.y0)*(Ht-T-B);
+  o.yt.forEach(v=>{el('line',{x1:L,x2:Wd-R,y1:Y(v),y2:Y(v),stroke:'var(--grid)','stroke-width':1},svg);
+    el('text',{x:L-8,y:Y(v)+4,'text-anchor':'end','font-size':13,fill:'var(--mute)'},svg,o.yf?o.yf(v):v)});
+  o.xt.forEach(v=>el('text',{x:X(v),y:Ht-B+18,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},svg,o.xf(v)));
+  el('line',{x1:L,x2:Wd-R,y1:Ht-B,y2:Ht-B,stroke:'var(--axis)','stroke-width':1},svg);
+  el('text',{x:(L+Wd-R)/2,y:Ht-8,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},svg,o.xlabel);
+  el('text',{x:14,y:(T+Ht-B)/2,'text-anchor':'middle','font-size':13,fill:'var(--mute)',transform:`rotate(-90 14 ${(T+Ht-B)/2})`},svg,o.ylabel);
+  (o.refs||[]).forEach(r=>{el('line',{x1:L,x2:Wd-R,y1:Y(r.y),y2:Y(r.y),stroke:'var('+(r.c||'--axis')+')','stroke-width':1.5,'stroke-dasharray':'2 4'},svg);
+    el('text',r.left?{x:L+6,y:Y(r.y)+16,'text-anchor':'start','font-size':12,fill:'var(--mute)'}:{x:Wd-R-4,y:Y(r.y)-6,'text-anchor':'end','font-size':12,fill:'var(--mute)'},svg,r.t)});
+  const n=440,dx=(o.x1-o.x0)/n;
+  o.series.forEach(s=>{
+    // 条件（dash）が変わる所で線を分ける
+    let seg=[],dash=null;const flush=()=>{if(seg.length>1)el('polyline',{points:seg.join(' '),fill:'none',stroke:'var('+s.c+')','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round','stroke-dasharray':dash?'5 5':'none'},svg)};
+    for(let i=0;i<=n;i++){const x=o.x0+i*dx,y=s.f(x);if(y<o.y0||y>o.y1){flush();seg=[];continue}
+      const d=s.dash?s.dash(x):false;if(dash!==null&&d!==dash&&seg.length){const last=seg[seg.length-1];flush();seg=[last]}dash=d;seg.push(X(x).toFixed(1)+','+Y(y).toFixed(1))}
+    flush();
+    (s.dots||[]).forEach(x=>el('circle',{cx:X(x),cy:Y(s.f(x)),r:5,fill:'var('+s.c+')',stroke:'var(--surf)','stroke-width':2},svg));
+    if(s.lab)el('text',{x:X(s.lab[0])+(s.lab[2]||0),y:Y(s.lab[1]),'font-size':13,'font-weight':600,fill:'var(--fg)','text-anchor':s.lab[3]||'start'},svg,s.short||s.name);
+  });
+  // ホバー：縦線と値
+  const cross=el('line',{y1:T,y2:Ht-B,stroke:'var(--axis)','stroke-width':1,visibility:'hidden'},svg);
+  const tip=document.createElement('div');tip.className='tip';tip.hidden=true;host.appendChild(tip);
+  const move=ev=>{const r=svg.getBoundingClientRect(),px=(ev.clientX-r.left)/r.width*Wd;let x=o.x0+(px-L)/(Wd-L-R)*(o.x1-o.x0);
+    if(x<o.x0||x>o.x1){leave();return}x=Math.round(x/o.snap)*o.snap;
+    cross.setAttribute('x1',X(x));cross.setAttribute('x2',X(x));cross.setAttribute('visibility','visible');
+    tip.innerHTML='<b>'+o.tipx(x)+'</b><br>'+o.series.map(s=>'<i style="background:var('+s.c+')"></i>'+(s.short||s.name)+'：'+o.fmt(s.f(x))).join('<br>');
+    tip.hidden=false;const hr=host.getBoundingClientRect();let lx=ev.clientX-hr.left+14;if(lx+tip.offsetWidth>hr.width-4)lx=ev.clientX-hr.left-tip.offsetWidth-14;
+    tip.style.left=Math.max(4,lx)+'px';tip.style.top='44px'};
+  const leave=()=>{cross.setAttribute('visibility','hidden');tip.hidden=true};
+  svg.addEventListener('pointermove',move);svg.addEventListener('pointerdown',move);svg.addEventListener('pointerleave',leave);
+}
+
+chart('c1',{label:'層流燃焼速度と当量比',xlabel:'当量比 φ',xf:v=>v.toFixed(1),snap:0.02,tipx:x=>'φ = '+x.toFixed(2),x0:0.5,x1:1.8,y0:0,y1:1.2,xt:[0.6,0.8,1.0,1.2,1.4,1.6,1.8],yt:[0,0.2,0.4,0.6,0.8,1.0,1.2],yf:v=>v.toFixed(1),ylabel:'層流燃焼速度 [m/s]',h:340,fmt:v=>v.toFixed(2)+' m/s',
+  series:[[0,'--s1'],[0.1,'--s2'],[0.2,'--s3'],[0.3,'--s4']].map(([xb,c])=>({name:'既燃ガス '+xb.toFixed(1),c,f:ph=>SL(ph,xb),lab:[1.13,SL(1.13,xb)+0.035,0,'middle']}))});
+const sp=[[1000,'--s1'],[3000,'--s2'],[6000,'--s3']];
+const o2={xlabel:'吸気弁が閉じた時点の既燃ガスの割合',xf:v=>v.toFixed(1),snap:0.01,tipx:x=>'既燃ガス '+x.toFixed(2),x0:0,x1:0.5,xt:[0,0.1,0.2,0.3,0.4,0.5]};
+chart('c2',Object.assign({label:'燃焼の期間',y0:0,y1:200,yt:[0,50,100,150,200],ylabel:'燃焼の期間 [°CA]',h:340,fmt:v=>isFinite(v)?v.toFixed(0)+' °CA':'∞'},o2,
+  {series:sp.map(([N,c])=>({name:N+' rpm',c,f:xb=>{const v=db(N,xb);return isFinite(v)?v:1e9},lab:[0.3,db(N,0.3)+8,-4,'end']}))}));
+chart('c3',Object.assign({label:'燃える割合',y0:0,y1:1.1,yt:[0,0.2,0.4,0.6,0.8,1.0],yf:v=>v.toFixed(1),ylabel:'燃える割合 η_b（全部燃えたときを 1）',h:340,fmt:v=>v.toFixed(2)},o2,
+  {series:sp.map(([N,c])=>({name:N+' rpm',c,f:xb=>etab(N,xb)}))}));
+</script>
