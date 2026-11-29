@@ -13,12 +13,12 @@ source: D-18 R-20 R-21 R-24
 \bar T_{ex} = \frac{\oint \dot m\,T\,dt}{\oint \dot m\,dt}
 ```
 
-### E-N02：目標の当量比（排気の温度が上限を超えるときに上げる．制御則は仕様）
+### E-N02：目標の当量比（1 サイクルごとに，排気の温度の平均と上限の差に比例して上げ下げする．$k$ はサイクルの番号．初めの値は $\phi_{set}$）
 - defines: phi_t
-- uses: phi_set phi_max T_exbar T_lim
+- uses: phi_set phi_max T_exbar T_lim k_Tex
 
 ```math
-\phi_t = \begin{cases} \phi_{set} & \bar T_{ex} \le T_{lim} \\ \min\big(\phi_{set} + \mathcal C_T(\bar T_{ex} - T_{lim}),\ \phi_{max}\big) & \bar T_{ex} > T_{lim} \end{cases}
+\phi_t^{(k+1)} = \operatorname{clip}\!\left(\phi_t^{(k)} + k_T\,\frac{\bar T_{ex}^{(k)} - T_{lim}}{T_{lim}},\ \phi_{set},\ \phi_{max}\right)
 ```
 
 ### E-N03：噴射量の指令（吸気弁が閉じた時点の筒内の空気から）
@@ -37,21 +37,21 @@ m_{ref,n} = \phi_t\,\frac{m_{a,IVC,n}}{\mathrm{AF}_{st}}
 m_{inj,n} = g_n\,m_{ref,n}\,(1 + c_{com} + c_n)
 ```
 
-### E-N05：共通の補正（センサの平均の値による．制御則は仕様．切ると $0$）
+### E-N05：共通の補正（1 サイクルごとに，目標と，センサの出力から換算した当量比の 1 サイクルの平均 $\bar\phi_s$ の差を積む．切ると $0$）
 - defines: c_com
-- uses: phi_s phi_t
+- uses: phi_s phi_t k_com c_max
 
 ```math
-c_{com} = \mathcal C_{com}\big(\phi_t - \bar\phi_s\big)
+c_{com}^{(k+1)} = \operatorname{clip}\!\left(c_{com}^{(k)} + k_c\,\big(\phi_t - \bar\phi_s^{(k)}\big),\ -c_{max},\ c_{max}\right)
 ```
 
-### E-N06：気筒ごとのずれの推定（センサの出力をクランク角に同期して取る．式は仕様）
+### E-N06：気筒ごとのずれの推定（センサの出力を，気筒ごとのクランク角の窓で平均し，4 気筒の平均からの差を取る．窓は，その気筒の排気弁が開く角度から $\theta_{del}$ だけ後に始まる，幅 $\pi$ の区間）
 - defines: d_n
-- uses: phi_s theta
+- uses: phi_s theta Delta_n th_EVO th_del
 - variant: 気筒別の補正=入
 
 ```math
-d_n = \mathcal E_n\big(\phi_s(\theta)\big)
+d_n = \bar\phi_{s,n} - \frac14\sum_{m=1}^{4}\bar\phi_{s,m}, \qquad \bar\phi_{s,n} = \frac{1}{\pi}\int_{\theta_{EVO} + \Delta_n + \theta_{del}}^{\theta_{EVO} + \Delta_n + \theta_{del} + \pi} \phi_s\,d\theta
 ```
 
 ### E-N07：気筒ごとの補正（切）
@@ -63,11 +63,11 @@ d_n = \mathcal E_n\big(\phi_s(\theta)\big)
 c_n = 0
 ```
 
-### E-N08：気筒ごとの補正（入．4 気筒の平均は $0$．制御則は仕様）
+### E-N08：気筒ごとの補正（入．1 サイクルごとに，ずれの推定を引いて積み，4 気筒の平均を $0$ に戻す）
 - defines: c_n
-- uses: d_n
+- uses: d_n k_cyl
 - variant: 気筒別の補正=入
 
 ```math
-c_n = \mathcal C_n(d_n), \qquad \sum_{n=1}^{4} c_n = 0
+c_n^{(k+1)} = \tilde c_n - \frac14\sum_{m=1}^{4}\tilde c_m, \qquad \tilde c_n = c_n^{(k)} - k_{cyl}\,d_n^{(k)}
 ```

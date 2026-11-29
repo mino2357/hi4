@@ -5,20 +5,20 @@ source: R-30
 
 # 式：スロットルの動きと再循環弁
 
-### E-TH01：スロットルの開口の比（閉じる過渡．形は仕様）
+### E-TH01：スロットルの開口の比（時刻 $t_0$ から時間 $t_{th}$ をかけて，$\psi_0$ から $\psi_1$ へ，初めと終わりの速さが $0$ の 3 次式で動かす）
 - defines: psi_th
-- uses: t_th
+- uses: t_th t_th0 psi_th0 psi_th1
 
 ```math
-\psi_{th} = \psi_{th}(t;\ t_{th})
+\psi_{th} = \psi_0 + (\psi_1 - \psi_0)\,(3\tau^2 - 2\tau^3), \qquad \tau = \operatorname{clip}\!\left(\frac{t - t_0}{t_{th}},\ 0,\ 1\right)
 ```
 
-### E-TH02：再循環弁の面積（開く条件は仕様：スロットルの前後の圧力差，または指令）
+### E-TH02：再循環弁の面積（スロットルの前後の圧力差 $p_2 - p_{st}$ が $\Delta p_o$ を超えると開き，$\Delta p_c$（$\lt \Delta p_o$）を下回ると閉じる．その間は前の状態のまま．初めは閉じている）
 - defines: A_rv
-- uses: A_rv_max p2 p_st
+- uses: A_rv_max p2 p_st dp_rvo dp_rvc
 
 ```math
-A_{rv} = \begin{cases} A_{rv,max} & \text{開く条件が成り立つ} \\ 0 & \text{そのほか} \end{cases}
+A_{rv} = \begin{cases} A_{rv,max} & \text{開いている} \\ 0 & \text{閉じている} \end{cases}
 ```
 
 ### E-TH03：再循環弁の流量（コンプレッサの出口側から入口側へ）

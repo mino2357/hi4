@@ -56,10 +56,18 @@ T_{in} = -\sum_{n=1}^{4} m_{rec}\,\frac{d^2 x_{p,n}}{dt^2}\,\frac{dx_{p,n}}{d\th
 T_f = \operatorname{sgn}(\omega)\,\frac{V_d}{4\pi}\sum_{n=1}^{4}\left(F_0 + F_1\,p_{max,n} + F_2\,\frac{S\lvert\omega\rvert}{\pi}\right)
 ```
 
-### E-D07：動力計のトルク（回転数を保つ制御か，与えた値．制御則は仕様）
+### E-D07：動力計のトルク（回転数を保つ制御は，比例と積分．または，与えた値）
 - defines: T_L
-- uses: omega
+- uses: omega omega_tgt K_pd I_T T_Lset
 
 ```math
-T_L = \mathcal C_L(\omega - \omega_{target}) \quad \text{または} \quad T_L = T_{L,set}
+T_L = K_{p,d}\,(\omega - \omega_{target}) + I_T \quad \text{または} \quad T_L = T_{L,set}
+```
+
+### E-D08：動力計の制御の積分の項（初めは $0$）
+- defines: I_T
+- uses: omega omega_tgt K_id
+
+```math
+\frac{dI_T}{dt} = K_{i,d}\,(\omega - \omega_{target})
 ```
