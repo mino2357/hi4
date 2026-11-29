@@ -48,12 +48,12 @@ T_g = \sum_{n=1}^{4} (p_n - p_{cc})\,\frac{dV_n}{d\theta}
 T_{in} = -\sum_{n=1}^{4} m_{rec}\,\frac{d^2 x_{p,n}}{dt^2}\,\frac{dx_{p,n}}{d\theta}
 ```
 
-### E-D06：摩擦のトルク（式は仕様）
+### E-D06：摩擦のトルク（Chen と Flynn 1965 の形の摩擦平均有効圧．$p_{max,n}$ は気筒 $n$ の，直前に終わったサイクルの筒内圧の最大（初めは大気圧）．$V_d$ は 1 気筒の行程容積．$\operatorname{sgn}(0) = 0$）
 - defines: T_f
-- uses: omega p_cyl
+- uses: omega p_cyl Stroke Vd F_fr0 F_fr1 F_fr2
 
 ```math
-T_f = T_f(\omega,\ p)
+T_f = \operatorname{sgn}(\omega)\,\frac{V_d}{4\pi}\sum_{n=1}^{4}\left(F_0 + F_1\,p_{max,n} + F_2\,\frac{S\lvert\omega\rvert}{\pi}\right)
 ```
 
 ### E-D07：動力計のトルク（回転数を保つ制御か，与えた値．制御則は仕様）

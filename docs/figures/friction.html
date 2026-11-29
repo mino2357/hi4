@@ -1,0 +1,53 @@
+<title>摩擦の式の数値</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 1 段組の読み物．図は幅いっぱい，図ごとに「何が見えるか」を 1 行で先に書く */
+:root{--bg:#f9f9f9;--surf:#ffffff;--fg:#191919;--mute:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--soft:#eef1f4;--accent:#1757ac;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--crit:#dc3c3d;
+  --body:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.8;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 56px}
+main{max-width:46rem;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.55rem;line-height:1.35;margin:0;text-wrap:balance}
+h2{font-size:1.15rem;line-height:1.5;margin:22px 0 0;padding-top:18px;border-top:1px solid var(--axis);text-wrap:balance}
+p,ul{margin:0}ul{padding-left:1.4em;display:flex;flex-direction:column;gap:4px}
+.lead,small,.note{color:var(--mute)}.note{font-size:.9rem}
+.fig{background:var(--surf);border:1px solid var(--grid);border-radius:6px;padding:12px 10px 8px;position:relative}
+.fig svg{display:block;width:100%;height:auto;font-family:var(--body)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.85rem;color:var(--mute);padding:0 6px 6px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.tip{position:absolute;pointer-events:none;background:var(--surf);border:1px solid var(--axis);border-radius:4px;padding:6px 9px;font-size:.8rem;line-height:1.5;
+  font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.tip b{font-weight:600}.tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.eq{overflow-x:auto;padding:4px 0}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:30rem;font-size:.88rem;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--grid)}th{background:var(--soft);font-weight:600}
+th:first-child,td:first-child{text-align:left}
+details summary{cursor:pointer;color:var(--accent)}
+.q{background:var(--soft);border-left:3px solid var(--accent);padding:14px 16px}
+mjx-container{color:var(--fg)}
+</style>
+<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']]},svg:{fontCache:'global'}};</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
+<main>
+<h1>摩擦の式を，数値にするとどう見えるか</h1>
+<p class="lead">内径と行程 86 mm の 4 気筒（行程容積の合計 2.0 L）．定数は `ice_2026` の SPEC-10 と同じ値．</p>
+<h2>1. 式の案</h2>
+<p>Chen と Flynn（1965）の形の摩擦平均有効圧．\(p_{max,n}\) は気筒 \(n\) の，直前に終わったサイクルの筒内圧の最大，\(c_m = S\lvert\omega\rvert/\pi\) はピストンの平均の速度，\(V_d\) は 1 気筒の行程容積．\(F_0 = 13.7\) kPa，\(F_1 = 0.005\)，\(F_2 = 16.2\) kPa·s/m（3 つとも利用者が変えられる設定）．</p>
+<div class="eq">\[\mathrm{FMEP}_n = F_0 + F_1\,p_{max,n} + F_2\,c_m, \qquad T_f = \operatorname{sgn}(\omega)\,\frac{V_d}{4\pi}\sum_{n=1}^{4}\mathrm{FMEP}_n\]</div>
+<h2>2. 摩擦は回転数にほぼ比例して増え，筒内圧の最大の影響は小さい</h2>
+<div class="fig"><div class="legend"><span><i style="background:var(--s1)"></i>筒内圧の最大 4 MPa</span><span><i style="background:var(--s2)"></i>10 MPa</span><span><i style="background:var(--mute)"></i>比べるため：Heywood の教科書の全摩擦の式（ポンプ損失と補機を含む）</span></div><svg viewBox="0 0 720 360" role="img" aria-label="回転数と摩擦平均有効圧"><line x1="60" x2="704" y1="314" y2="314" stroke="var(--grid)"/><text x="52" y="318" text-anchor="end" font-size="12" fill="var(--mute)">0</text><line x1="60" x2="704" y1="239.5" y2="239.5" stroke="var(--grid)"/><text x="52" y="243.5" text-anchor="end" font-size="12" fill="var(--mute)">100</text><line x1="60" x2="704" y1="165" y2="165" stroke="var(--grid)"/><text x="52" y="169" text-anchor="end" font-size="12" fill="var(--mute)">200</text><line x1="60" x2="704" y1="90.5" y2="90.5" stroke="var(--grid)"/><text x="52" y="94.5" text-anchor="end" font-size="12" fill="var(--mute)">300</text><line x1="60" x2="704" y1="16" y2="16" stroke="var(--grid)"/><text x="52" y="20" text-anchor="end" font-size="12" fill="var(--mute)">400</text><text x="113.66666666666666" y="332" text-anchor="middle" font-size="12" fill="var(--mute)">1000</text><text x="221" y="332" text-anchor="middle" font-size="12" fill="var(--mute)">2000</text><text x="328.33333333333337" y="332" text-anchor="middle" font-size="12" fill="var(--mute)">3000</text><text x="435.6666666666667" y="332" text-anchor="middle" font-size="12" fill="var(--mute)">4000</text><text x="543" y="332" text-anchor="middle" font-size="12" fill="var(--mute)">5000</text><text x="650.3333333333333" y="332" text-anchor="middle" font-size="12" fill="var(--mute)">6000</text><path d="M60 271.5946L704 64.0078" fill="none" stroke="var(--s1)" stroke-width="2"/><path d="M60 249.2446L704 41.65780000000001" fill="none" stroke="var(--s2)" stroke-width="2"/><path d="M60.0 235.2L86.8 231.3L113.7 226.8L140.5 221.9L167.3 216.6L194.2 210.8L221.0 204.5L247.8 197.7L274.7 190.5L301.5 182.8L328.3 174.7L355.2 166.1L382.0 157.0L408.8 147.4L435.7 137.4L462.5 127.0L489.3 116.0L516.2 104.6L543.0 92.7L569.8 80.4L596.7 67.6L623.5 54.3L650.3 40.6L677.2 26.4L704.0 11.7" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="5 4"/><line x1="60" x2="704" y1="314" y2="314" stroke="var(--axis)"/><text x="382" y="354" text-anchor="middle" font-size="13" fill="var(--fg)">回転数 [rpm]</text><text x="14" y="165" text-anchor="middle" font-size="13" fill="var(--fg)" transform="rotate(-90 14 165)">摩擦平均有効圧 [kPa]</text></svg></div>
+<div class="tw"><table><tr><th>回転数 [rpm]</th><th>ピストンの平均の速度 [m/s]</th><th>FMEP（4 MPa）[kPa]</th><th>FMEP（10 MPa）[kPa]</th><th>摩擦のトルク（10 MPa）[N·m]</th><th>機械効率（IMEP 2 MPa，10 MPa）</th><th>機械効率（IMEP 0.4 MPa，4 MPa）</th></tr><tr><td>1000</td><td>2.9</td><td>80</td><td>110</td><td>17.5</td><td>0.94</td><td>0.80</td></tr><tr><td>2000</td><td>5.7</td><td>127</td><td>157</td><td>24.9</td><td>0.92</td><td>0.68</td></tr><tr><td>3000</td><td>8.6</td><td>173</td><td>203</td><td>32.3</td><td>0.90</td><td>0.57</td></tr><tr><td>4500</td><td>12.9</td><td>243</td><td>273</td><td>43.4</td><td>0.86</td><td>0.39</td></tr><tr><td>6000</td><td>17.2</td><td>312</td><td>342</td><td>54.4</td><td>0.83</td><td>0.22</td></tr></table></div>
+<h2>3. 気をつける点</h2>
+<ul>
+<li>もとの式はディーゼル機関のデータに合わせたもの．ガソリン機関の値として確かめたものではない．定数は設定で変えられる．</li>
+<li>補機（オルタネータ，ポンプ）の負荷は，別の項にしない．入れたいときは \(F_0\) を大きくする．</li>
+<li>サイクルの中での摩擦の変動（上死点の近くで大きい）は表さない．1 サイクルの中では，筒内圧の最大が更新されるまで一定．</li>
+<li>Chen と Flynn の原論文は開いて確かめていない．</li>
+</ul>
+</main>
