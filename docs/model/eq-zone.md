@@ -5,7 +5,7 @@ source: D-11 D-23 R-12
 
 # 式：筒内の気体（未燃部と既燃部の 2 ゾーン）
 
-弁を通る流れは，管端の面の流束 $\hat F_{end}$（シリンダへ入る向きが正）．燃焼の前は未燃部だけ，燃焼の後は既燃部だけ．燃焼の終わりに，燃え残った未燃部を既燃部に混ぜる：$m_b \leftarrow m_b + m_u$，$U_b \leftarrow U_b + U_u$，成分も同じ（未燃部は $0$ にする）．弁の流れは，その時点にあるゾーンに入れる（ガス交換の間は筒内を一様とする）．
+弁を通る流れは，管端の面の流束 $\hat F_{end}$（シリンダへ入る向きが正）．燃焼の前は未燃部だけ，燃焼の後は既燃部だけ．燃焼の終わりに，燃え残った未燃部を既燃部に混ぜる：$m_b \leftarrow m_b + m_u$，$U_b \leftarrow U_b + U_u$，成分も同じ（未燃部は $0$ にする）．弁の流れは，その時点にあるゾーンに入れる（ガス交換の間は筒内を一様とする）．組成の表し方（燃料の蒸気の $Y_f$ と，それ以外の 10 種の $w_i$．拘束した平衡から決める）は，未燃部も既燃部も，熱物性の式（`eq-thermo.md` の冒頭）と同じ．
 
 ### E-Z01：未燃部の質量
 - defines: m_u
@@ -72,10 +72,10 @@ V_u + V_b = V
 
 ### E-Z08：未燃部の状態方程式
 - defines: V_u
-- uses: p_cyl m_u mY_u Rk T_u
+- uses: p_cyl m_u mY_u Rk T_u n_rest
 
 ```math
-p\,V_u = m_u R_u T_u
+p\,V_u = m_u R_u T_u, \qquad R_u = Y_{f,u} R_f + (1 - Y_{f,u})\sum_{i} w_{i,u} R_i
 ```
 
 ### E-Z09：既燃部の状態方程式
@@ -88,10 +88,10 @@ p\,V_b = m_b R_b T_b
 
 ### E-Z10：未燃部の温度
 - defines: T_u
-- uses: U_u m_u mY_u ek
+- uses: U_u m_u mY_u ek n_rest
 
 ```math
-\sum_k Y_{k,u}\,e_k(T_u) = \frac{U_u}{m_u}
+Y_{f,u}\,e_f(T_u) + (1 - Y_{f,u})\sum_{i} w_{i,u}\,e_i(T_u) = \frac{U_u}{m_u}
 ```
 
 ### E-Z11：既燃部の温度（組成は拘束した平衡）
