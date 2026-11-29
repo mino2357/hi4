@@ -5,6 +5,8 @@ source: D-18 R-18 R-20 R-35
 
 # 式：性能の指標
 
+$\oint$ は 1 サイクル（クランク角で $4\pi$）の積分．$t_{cyc} = \oint dt$ は 1 サイクルの時間，$\bar\omega = 4\pi/t_{cyc}$．熱勘定（E-A09〜E-A20）は周期定常が前提で，周期定常でないときに気体，クランク軸，過給機の軸，液体の燃料にたまる分は，保存の誤差（E-A15）に入る．
+
 ### E-A01：図示平均有効圧（気筒ごと）
 - defines: IMEP
 - uses: p_cyl dVdth Vd
@@ -15,10 +17,10 @@ source: D-18 R-18 R-20 R-35
 
 ### E-A02：軸トルク（1 サイクルの平均）
 - defines: T_brake
-- uses: T_g T_in T_f
+- uses: W_brk
 
 ```math
-T_b = \frac{1}{4\pi}\oint (T_g + T_{in} - T_f)\,d\theta
+T_b = \frac{W_b}{4\pi}
 ```
 
 ### E-A03：正味平均有効圧
@@ -31,10 +33,10 @@ T_b = \frac{1}{4\pi}\oint (T_g + T_{in} - T_f)\,d\theta
 
 ### E-A04：軸出力
 - defines: P_brake
-- uses: T_brake omega
+- uses: W_brk omega
 
 ```math
-P_b = T_b\,\bar\omega
+P_b = \frac{W_b}{t_{cyc}}
 ```
 
 ### E-A05：燃料の質量流量（1 サイクルの平均）
@@ -55,10 +57,10 @@ P_b = T_b\,\bar\omega
 
 ### E-A07：正味熱効率
 - defines: eta_th
-- uses: P_brake mdot_f LHV
+- uses: W_brk E_fuel
 
 ```math
-\eta_{th} = \frac{P_b}{\dot m_f\,H_u}
+\eta_{th} = \frac{W_b}{E_f}
 ```
 
 ### E-A08：体積効率（気筒ごと）
@@ -117,13 +119,13 @@ Q_{w,c} = \sum_{n=1}^{4} \oint \dot Q_{w,n}\,dt
 Q_{w,p} = -\oint \Big(\sum_{\text{セル}} q_w A_i + \sum_{\text{容積}} \dot Q_{w,V}\Big)\,dt
 ```
 
-### E-A15：気体が持ち出す分（内訳の残り．周期定常ではエネルギーの保存から決まる）
-- defines: dH_gas
-- uses: E_fuel W_ind W_fric Q_cylw Q_pipew
+### E-A15：熱勘定（保存の誤差を定める）
+- defines: eps_res
+- uses: E_fuel W_brk W_fric W_ftc Q_cylw Q_pipew dH_sens E_ub
 - kind: 釣り合い
 
 ```math
-E_f = (W_i - W_f) + W_f + Q_{w,c} + Q_{w,p} + \Delta H_g
+E_f = W_b + W_f + W_{f,tc} + Q_{w,c} + Q_{w,p} + \Delta H_s + E_{ub} + \epsilon_{res}
 ```
 
 ### E-A16：タービンの仕事
@@ -132,4 +134,36 @@ E_f = (W_i - W_f) + W_f + Q_{w,c} + Q_{w,p} + \Delta H_g
 
 ```math
 W_t = \oint P_t\,dt
+```
+
+### E-A17：軸の仕事（動力計が受け取る仕事．回転が自由のときは $\oint T_L\,d\theta$ に等しい（E-D03）．回転が一定のときは，回転数を保つのに要るトルクの仕事）
+- defines: W_brk
+- uses: T_g T_in T_f I_eng omega theta
+
+```math
+W_b = \oint \left(T_g + T_{in} - T_f - I\,\frac{d\omega}{dt}\right) d\theta
+```
+
+### E-A18：過給機の軸の損失（軸受で系の外へ出る分）
+- defines: W_ftc
+- uses: eta_m W_turb
+
+```math
+W_{f,tc} = (1 - \eta_m)\,W_t
+```
+
+### E-A19：未燃損失（系の境界 $b$（尾管の出口，吸気口）を出る気体の化学エネルギー．$\dot m_b$ は外へ出る向きが正．$H_{u,f}$，$H_{u,i}$ は燃料の蒸気と 10 種の低位発熱量）
+- defines: E_ub
+- uses: Fend A Y n_rest LHV_k
+
+```math
+E_{ub} = \oint \sum_b \dot m_b \Big(Y_f H_{u,f} + (1 - Y_f)\sum_i w_i H_{u,i}\Big)\,dt
+```
+
+### E-A20：排気の顕熱（境界を出入りする全 enthalpy の正味の流出から，液体の燃料が持ち込む分と，化学エネルギーの分を除く．$\dot m_b H_b$ は管端の面の流束のエネルギーの成分に断面積を掛けたもの）
+- defines: dH_sens
+- uses: Fend A E_fuel E_ub m_cmd h_fl
+
+```math
+\Delta H_s = \oint \sum_b \dot m_b H_b\,dt - h_{f,l}\sum_{n=1}^{4} m_{inj,n} + E_f - E_{ub}
 ```
