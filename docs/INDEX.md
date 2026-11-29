@@ -204,7 +204,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 2926 |
+| `docs/changes/2026-11-29-handover.md` | 3430 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-knock.md` | 669 |
 | `docs/changes/2026-11-29-loss-breakdown.md` | 812 |
