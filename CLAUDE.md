@@ -95,6 +95,7 @@ npm run model                        # 検査して docs/model/REPORT.md を書�
 npm run model -- --impact P_t        # その量を変えたときに，承認を確かめ直す要求を出す
 npm run model -- --page out.html     # 式の全部を，レンダリングして読めるページにする
 npm run model:selftest               # わざと食い違いを入れて，検査が見つけることを確かめる
+npm run graph -- out.html           # 式のつながりをたどるページ（式を選ぶと，上流と下流の式が線でつながる）
 ```
 
 式を決めるときは，説明のための定数で数値を計算し，グラフにして利用者に見せてから，承認を確かめる（例は `docs/figures/`）．

@@ -8,6 +8,7 @@
     "scope": "node tools/dev/scope.js",
     "decide": "node tools/dev/decide.js",
     "model": "node tools/dev/model.js",
-    "model:selftest": "node tools/dev/model_selftest.js"
+    "model:selftest": "node tools/dev/model_selftest.js",
+    "graph": "node tools/dev/model_graph.js"
   }
 }
