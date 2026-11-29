@@ -1,0 +1,12 @@
+[workspace]
+members = ["crates/hi4-core", "crates/hi4-wasm", "crates/hi4-bench"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1

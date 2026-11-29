@@ -9,6 +9,9 @@
     "decide": "node tools/dev/decide.js",
     "model": "node tools/dev/model.js",
     "model:selftest": "node tools/dev/model_selftest.js",
-    "graph": "node tools/dev/model_graph.js"
+    "graph": "node tools/dev/model_graph.js",
+    "trace": "node tools/dev/trace.js",
+    "verify": "node tools/dev/verify.js",
+    "bench": "cargo run --release -p hi4-bench && cargo build --release -p hi4-wasm --target wasm32-unknown-unknown && node tools/dev/bench_wasm.js"
   }
 }

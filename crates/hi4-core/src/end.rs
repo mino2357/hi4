@@ -1,0 +1,213 @@
+//! 管端（絞りを介した容器．`docs/model/eq-pipeend.md` の E-E01〜E-E08 と `eq-orifice.md` の E-O01，E-O02）．
+//!
+//! 座標は「端へ向かう向きが正」（右の端はそのまま，左の端は流速の符号を反転して呼ぶ）．
+//! 未知数は管端の圧力 $p_b$ の 1 つ．端のセルと管端の状態を，管の内側へ進む波の曲線
+//! （膨張は等エントロピー，圧縮は Rankine–Hugoniot）でつなぎ，絞りの質量の釣り合いを解く．
+
+use crate::flux::{Flux, Prim};
+use crate::gas::Gas;
+use crate::NY;
+
+/// 管端の外の容器（状態が変わらない容器．大気を含む）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EndConfig {
+    /// E-E01：開口の比 $\psi = C_d A_v / A_p$（$0$ は閉端，$1$ は開放端）
+    pub psi: f64,
+    /// 容器のよどみ圧 $p_{0,J}$ [Pa]
+    pub p0: f64,
+    /// 容器のよどみ温度 [K]
+    pub t0: f64,
+    /// 容器の組成（基底の 4 成分）
+    pub y0: [f64; NY],
+}
+
+impl EndConfig {
+    pub fn closed() -> Self {
+        EndConfig { psi: 0.0, p0: 101_325.0, t0: 300.0, y0: [1.0, 0.0, 0.0, 0.0] }
+    }
+}
+
+/// 管端の解．
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EndState {
+    pub rho_b: f64,
+    pub u_b: f64,
+    pub p_b: f64,
+    /// 面の流束（端へ向かう向きが正の座標）
+    pub flux: Flux,
+    /// 反復の回数
+    pub iters: u32,
+}
+
+/// 管端の方程式が解けなかったとき．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EndFail {
+    /// 管の気体が真空に向かう（波の曲線に解が無い）
+    Vacuum,
+    /// 反復が決めた回数で止まらなかった
+    NotConverged,
+}
+
+const MAX_ITER: u32 = 50;
+const U_ROUND: f64 = f64::EPSILON * 0.5;
+
+/// E-O01：臨界の圧力比．
+#[inline]
+pub fn critical_ratio(g: f64) -> f64 {
+    (2.0 / (g + 1.0)).powf(g / (g - 1.0))
+}
+
+/// E-O02：圧縮性のオリフィスの流量の関数 $\Psi(r)$（$0 \le r \le 1$ で使う）．
+#[inline]
+pub fn psi_fn(g: f64, r: f64) -> f64 {
+    let rc = critical_ratio(g);
+    if r > rc {
+        (2.0 * g / (g - 1.0) * (r.powf(2.0 / g) - r.powf((g + 1.0) / g))).max(0.0).sqrt()
+    } else {
+        g.sqrt() * (2.0 / (g + 1.0)).powf((g + 1.0) / (2.0 * (g - 1.0)))
+    }
+}
+
+/// 管の内側へ進む波の関数 $f(p)$（Toro の圧力の関数）と，管端の密度．
+#[inline]
+fn wave(gas: &Gas, c: &Prim, p: f64) -> (f64, f64) {
+    let g = gas.gamma;
+    if p > c.p {
+        let a = 2.0 / ((g + 1.0) * c.rho);
+        let b = (g - 1.0) / (g + 1.0) * c.p;
+        let f = (p - c.p) * (a / (p + b)).sqrt();
+        let k = (g - 1.0) / (g + 1.0);
+        let r = p / c.p;
+        (f, c.rho * (r + k) / (k * r + 1.0))
+    } else {
+        let ac = gas.sound(c.rho, c.p);
+        let z = (g - 1.0) / (2.0 * g);
+        let f = 2.0 * ac / (g - 1.0) * ((p / c.p).powf(z) - 1.0);
+        (f, c.rho * (p / c.p).powf(1.0 / g))
+    }
+}
+
+/// E-E02（波の曲線），E-E03（管端の密度）：管端の圧力から，管端の流速と密度．
+#[inline]
+fn boundary(gas: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool) -> (f64, f64) {
+    let (f, rho_out) = wave(gas, c, p);
+    let u = c.u - f;
+    if out {
+        (u, rho_out)
+    } else {
+        // 流入：管端の気体は容器から来る．比全 enthalpy は容器の値（E-E03 の流入の枝）
+        let g = gas.gamma;
+        let a0sq = g * gas.r * e.t0;
+        let absq = a0sq - 0.5 * (g - 1.0) * u * u;
+        (u, if absq > 0.0 { g * p / absq } else { f64::NAN })
+    }
+}
+
+/// E-E04〜E-E07：絞りを通る質量の流束（端へ向かう向きが正）．流出は管端のよどみ状態から，流入は容器から．
+#[inline]
+fn throat(gas: &Gas, e: &EndConfig, rho_b: f64, u_b: f64, p_b: f64, out: bool) -> f64 {
+    let g = gas.gamma;
+    if out {
+        let ab2 = g * p_b / rho_b;
+        let h0 = ab2 / (g - 1.0) + 0.5 * u_b * u_b;
+        let ts = h0 / gas.cp();
+        let ps = p_b * (ts * gas.r * rho_b / p_b).powf(g / (g - 1.0));
+        e.psi * ps / (gas.r * ts).sqrt() * psi_fn(g, (e.p0 / ps).min(1.0))
+    } else {
+        -e.psi * e.p0 / (gas.r * e.t0).sqrt() * psi_fn(g, (p_b / e.p0).min(1.0))
+    }
+}
+
+/// E-E06：質量の釣り合いの残差 $G(p_b) = \rho_b u_b - \psi\rho_t u_t$ と，丸めの目安の大きさ．
+#[inline]
+fn residual(gas: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool) -> (f64, f64) {
+    let (u, rho) = boundary(gas, c, e, p, out);
+    let mb = rho * u;
+    let mt = throat(gas, e, rho, u, p, out);
+    (mb - mt, mb.abs() + mt.abs())
+}
+
+/// $u_b = 0$ になる管端の圧力（波の曲線 $u_i - f(p) = 0$ の根）．
+fn rest_pressure(gas: &Gas, c: &Prim) -> Result<f64, EndFail> {
+    let ac = gas.sound(c.rho, c.p);
+    if c.u + 2.0 * ac / (gas.gamma - 1.0) <= 0.0 {
+        return Err(EndFail::Vacuum);
+    }
+    let (mut lo, mut hi) = (0.0, c.p.max(1.0));
+    while wave(gas, c, hi).0 < c.u {
+        hi *= 2.0;
+    }
+    let mut p = c.p;
+    for _ in 0..200 {
+        if !(p > lo && p < hi) {
+            p = 0.5 * (lo + hi);
+        }
+        let fv = wave(gas, c, p).0 - c.u;
+        if fv > 0.0 { hi = p } else { lo = p }
+        if hi - lo <= 4.0 * U_ROUND * hi {
+            return Ok(0.5 * (lo + hi));
+        }
+        let h = 1e-7 * p;
+        let d = (wave(gas, c, p + h).0 - wave(gas, c, p - h).0) / (2.0 * h);
+        p -= fv / d;
+    }
+    Ok(0.5 * (lo + hi))
+}
+
+/// 管端を解く．`c` は端のセル（流速は端へ向かう向きが正），`e` は容器．
+pub fn solve(gas: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64) -> Result<EndState, EndFail> {
+    stub!();
+    let ps = rest_pressure(gas, c)?;
+    let (p_b, iters) = if e.psi <= 0.0 || ps == e.p0 {
+        (ps, 0)
+    } else {
+        let out = ps > e.p0;
+        let (mut lo, mut hi) = if out { (e.p0, ps) } else { (ps, e.p0) };
+        let (glo, _) = residual(gas, c, e, lo, out);
+        let (ghi, _) = residual(gas, c, e, hi, out);
+        if glo.is_nan() || ghi.is_nan() || glo * ghi > 0.0 {
+            // 区間の端で符号が変わらない（流出が音速を超える所）：端の値を解とする
+            let pick = if glo.abs() < ghi.abs() { lo } else { hi };
+            (pick, 0)
+        } else {
+            let sign_lo = glo.signum();
+            let mut p = if prev_pb > lo && prev_pb < hi { prev_pb } else { 0.5 * (lo + hi) };
+            let mut it = 0;
+            let mut g_prev = f64::INFINITY;
+            loop {
+                it += 1;
+                let (gv, scale) = residual(gas, c, e, p, out);
+                // 止める条件：残差が流束の大きさの 1e-12 以下か，挟んだ区間が圧力の 1e-13 以下（残差の評価に冪と差があり，丸めの上界の何倍もの雑音が乗るため）
+                if gv.abs() <= 1e-12 * scale || hi - lo <= 1e-13 * hi {
+                    break (p, it);
+                }
+                if it >= MAX_ITER {
+                    return Err(EndFail::NotConverged);
+                }
+                if gv.signum() == sign_lo { lo = p } else { hi = p }
+                // 挟み込みを保つ Newton 法：一歩が区間を出るか，残差が半分に減らないときは二分法
+                let h = 1e-7 * p;
+                let d = (residual(gas, c, e, p + h, out).0 - residual(gas, c, e, p - h, out).0) / (2.0 * h);
+                let pn = p - gv / d;
+                p = if pn > lo && pn < hi && d.is_finite() && gv.abs() < 0.5 * g_prev { pn } else { 0.5 * (lo + hi) };
+                g_prev = gv.abs();
+            }
+        }
+    };
+    let (u_b, rho_b) = if e.psi <= 0.0 || p_b == ps { (0.0, wave(gas, c, p_b).1) } else { boundary(gas, c, e, p_b, ps > e.p0) };
+    if !(rho_b > 0.0 && rho_b.is_finite()) {
+        return Err(EndFail::Vacuum);
+    }
+    // E-E08：面の流束．エネルギーは比全 enthalpy（流出は管端の状態，流入は容器の値 $H_J = c_p T_0$）
+    let m = rho_b * u_b;
+    let (h, y) = if u_b > 0.0 {
+        (gas.total_enthalpy(rho_b, u_b, p_b), c.y)
+    } else {
+        (gas.cp() * e.t0, e.y0)
+    };
+    let mut fy = [0.0; NY];
+    for k in 0..NY {
+        fy[k] = m * y[k];
+    }
+    Ok(EndState { rho_b, u_b, p_b, flux: Flux { m, mom: m * u_b + p_b, e: m * h, y: fy }, iters })
+}

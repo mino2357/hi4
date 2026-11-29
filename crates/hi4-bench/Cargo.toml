@@ -1,0 +1,10 @@
+[package]
+name = "hi4-bench"
+description = "hi4-core の速さの測定（コマンドライン）"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+hi4-core = { path = "../hi4-core" }
+hi4-wasm = { path = "../hi4-wasm" }
