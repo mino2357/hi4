@@ -181,7 +181,7 @@
 | `tools/dev/index.js` | 4281 |
 | `tools/dev/model.js` | 14238 |
 | `tools/dev/model_graph.js` | 3348 |
-| `tools/dev/model_graph.tpl.html` | 24597 |
+| `tools/dev/model_graph.tpl.html` | 29058 |
 | `tools/dev/model_page.js` | 4537 |
 | `tools/dev/model_selftest.js` | 2768 |
 | `tools/dev/scope.js` | 1401 |

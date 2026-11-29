@@ -12,6 +12,7 @@ body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:15px
 header{flex:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--bg);border-bottom:1px solid var(--line);position:relative;z-index:5;
   padding:8px max(16px,env(safe-area-inset-right,0px)) 8px max(16px,env(safe-area-inset-left,0px))}
 .brand{font-weight:700;white-space:nowrap}.brand small{font-weight:400;color:var(--mute);margin-left:6px;font-size:.78rem}
+select.btn{appearance:auto;padding:5px 8px;max-width:100%}
 #q{flex:1 1 9rem;min-width:0;font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surf);color:var(--fg)}
 button{font:inherit;color:var(--fg)}
 .btn{border:1px solid var(--line);background:var(--surf);border-radius:6px;padding:5px 11px;cursor:pointer;white-space:nowrap}
@@ -55,7 +56,14 @@ mjx-container{color:var(--fg)}
 <header>
   <span class="brand">hi4 式の地図<small id="cnt"></small></span>
   <input id="q" type="search" placeholder="探す（E-A15，熱，p_cyl）" aria-label="式と量を探す" autocomplete="off">
-  <button type="button" class="btn" id="mode"></button>
+  <select id="lay" class="btn" aria-label="並べ方">
+    <option value="list">並べ方：縦の一覧</option>
+    <option value="cls">並べ方：流れの棚</option>
+    <option value="part">並べ方：部品の棚</option>
+    <option value="river">並べ方：上流から下流へ</option>
+    <option value="ring">並べ方：円環</option>
+    <option value="nebula">並べ方：星雲</option>
+  </select>
   <button type="button" class="btn" id="re">並べ直す</button>
   <button type="button" class="btn" id="fit">全体</button>
 </header>
@@ -87,19 +95,49 @@ for(const p of P){p.up=new Set([...upOf(p.e).m.keys()]);p.dn=new Set([...downOf(
 const G=[];const gBy={};
 for(const n of D.N){const ps=P.filter(p=>p.e.n===n.n);if(ps.length){const g={n:n.n,ps};gBy[n.n]=g;G.push(g)}}
 const G2=D.CL.map((n,i)=>({n,ps:P.filter(p=>D.C[p.e.n]===i)}));
-let mode='cls';const grp=p=>mode==='cls'?G2[D.C[p.e.n]]:gBy[p.e.n],groups=()=>mode==='cls'?G2:G;
+let lay='cls';try{const v=localStorage.getItem('hi4-lay');if(v)lay=v}catch(err){}
+const groups=()=>lay==='part'?G:(lay==='cls'||lay==='list')?G2:[];
+let labels=[];/* 並べ方が決める，面の上の見出し：{t,x,y,c}（c は中央そろえ，big は大きな文字） */
 const GAP=34,GGAP=360;let dragP=null;
-/* 群の中：左上から右へ並べ，幅を超えたら次の段へ．幅は，面積から決める */
+const nIdx={};D.N.forEach((n,i)=>nIdx[n.n]=i);
+const byFlow=(a,b)=>D.C[a.e.n]-D.C[b.e.n]||nIdx[a.e.n]-nIdx[b.e.n]||a.i-b.i;
+/* 棚：左上から右へ並べ，幅を超えたら次の段へ．幅は，面積から決める */
 function shelf(g){const ps=g.ps,area=ps.reduce((s,p)=>s+(p.w+GAP)*(p.h+GAP),0),mw=Math.max(...ps.map(p=>p.w+GAP)),W=Math.max(mw,Math.sqrt(area)*1.35);
   let x=0,y=0,rowH=0,maxX=0;for(const p of ps){if(x>0&&x+p.w>W){x=0;y+=rowH+GAP;rowH=0}p.ox=x+p.w/2;p.oy=y+p.h/2;x+=p.w+GAP;rowH=Math.max(rowH,p.h);maxX=Math.max(maxX,x-GAP)}
   g.w=maxX;g.h=y+rowH}
 function place(g,x,y){g.x=x;g.y=y;for(const p of g.ps){p.tx=x+p.ox;p.ty=y+p.oy}}
-function relayout(){for(const p of P)p.fix=false;const gs=groups().filter(g=>g.ps.length);gs.forEach(shelf);
-  if(mode==='cls'){const flow=gs.filter(g=>D.CL.indexOf(g.n)<5),pipe=G2[5],all=G2[6];let x=0;const H=Math.max(...flow.map(g=>g.h));
-    for(const g of flow){place(g,x,(H-g.h)/2);x+=g.w+GGAP}const tw=x-GGAP;
-    place(all,(tw-all.w)/2,-all.h-GGAP);place(pipe,(tw-pipe.w)/2,H+GGAP)}
-  else{const area=gs.reduce((s,g)=>s+(g.w+GGAP)*(g.h+GGAP),0),W=Math.sqrt(area)*1.5;let x=0,y=0,rowH=0;
-    for(const g of gs){if(x>0&&x+g.w>W){x=0;y+=rowH+GGAP;rowH=0}place(g,x,y);x+=g.w+GGAP;rowH=Math.max(rowH,g.h)}}}
+const LAY={
+ /* 縦の一覧：流れの順に 1 列．読むための並べ方 */
+ list(){let y=0;for(const g of G2){if(!g.ps.length)continue;y+=GGAP*.45;for(const p of [...g.ps].sort(byFlow)){p.tx=0;p.ty=y+p.h/2;y+=p.h+GAP}y+=GGAP*.3}},
+ /* 流れの棚：吸気 → タービンを横に，共通の管を下，全体を上に */
+ cls(){const gs=G2.filter(g=>g.ps.length);gs.forEach(shelf);const flow=gs.filter(g=>D.CL.indexOf(g.n)<5),pipe=G2[5],all=G2[6];let x=0;const H=Math.max(...flow.map(g=>g.h));
+   for(const g of flow){place(g,x,(H-g.h)/2);x+=g.w+GGAP}const tw=x-GGAP;place(all,(tw-all.w)/2,-all.h-GGAP);place(pipe,(tw-pipe.w)/2,H+GGAP)},
+ /* 部品の棚：30 の部品を，木の順に並べる */
+ part(){const gs=G.filter(g=>g.ps.length);gs.forEach(shelf);const area=gs.reduce((s,g)=>s+(g.w+GGAP)*(g.h+GGAP),0),W=Math.sqrt(area)*1.5;let x=0,y=0,rowH=0;
+   for(const g of gs){if(x>0&&x+g.w>W){x=0;y+=rowH+GGAP;rowH=0}place(g,x,y);x+=g.w+GGAP;rowH=Math.max(rowH,g.h)}},
+ /* 上流から下流へ：設定と入力だけを使う式を上に置き，使う量を定める式より下へ置く（輪になる所は 1 回で切る）．段の中は流れの順，幅を超えたら折り返す */
+ river(){const dep={},on={};const f=p=>{if(dep[p.i]!==undefined)return dep[p.i];if(on[p.i])return 0;on[p.i]=1;let d=0;for(const id of p.up)d=Math.max(d,f(pBy[id])+1);on[p.i]=0;return dep[p.i]=d};
+   P.forEach(f);const rows=[];for(const p of P)(rows[dep[p.i]]=rows[dep[p.i]]||[]).push(p);const MW=1700;let y=0;
+   rows.forEach((r,i)=>{if(!r)return;r.sort(byFlow);const lines=[[]];let w=0;for(const p of r){if(w>0&&w+p.w>MW){lines.push([]);w=0}lines[lines.length-1].push(p);w+=p.w+GAP}
+     labels.push({t:i===0?'設定と入力だけ':'段 '+i,x:-MW/2-60,y:y+Math.max(...lines[0].map(p=>p.h))/2,r:1});
+     for(const ln of lines){const tw=ln.reduce((s,p)=>s+p.w+GAP,0)-GAP,h=Math.max(...ln.map(p=>p.h));let x=-tw/2;for(const p of ln){p.tx=x+p.w/2;p.ty=y+h/2;x+=p.w+GAP}y+=h+GAP}y+=GGAP*.55});
+   labels.push({t:'上流',x:0,y:-260,c:1,big:1});labels.push({t:'下流',x:0,y:y+120,c:1,big:1})},
+ /* 円環：流れの順に輪に並べ，つながりは輪の内側を通る */
+ ring(){const ps=[...P].sort(byFlow);let sp=ps.map(p=>Math.hypot(p.w,p.h)+GAP);for(let it=0;it<3;it++){const tot=sp.reduce((a,b)=>a+b,0),R=tot/6.2832;let a=-Math.PI/2;sp=ps.map((p,i)=>{a+=sp[i]/2/R;const v=p.w*Math.abs(Math.sin(a))+p.h*Math.abs(Math.cos(a))+GAP*1.5;a+=sp[i]/2/R;return v})}
+   const tot=sp.reduce((a,b)=>a+b,0),R=tot/6.2832;let a=-Math.PI/2;const mid={};
+   ps.forEach((p,i)=>{a+=sp[i]/2/R;p.tx=Math.cos(a)*R;p.ty=Math.sin(a)*R;const c=D.C[p.e.n];(mid[c]=mid[c]||[]).push(a);a+=sp[i]/2/R});
+   apart(400);for(const c in mid){const m=mid[c].reduce((x,y)=>x+y,0)/mid[c].length;labels.push({t:D.CL[c],x:Math.cos(m)*(R+620),y:Math.sin(m)*(R+620),c:1,big:1})}},
+ /* 星雲：つながる式どうしが引き合い，すべての式が押し合う．流れの分類ごとに寄る */
+ nebula(){const n=D.CL.length,cx=[],cy=[];for(let c=0;c<n;c++){const a=c/n*6.2832;cx[c]=Math.cos(a)*1800;cy[c]=Math.sin(a)*1400}
+   let sd=11;const r=()=>(sd=(sd*16807)%2147483647)/2147483647;for(const p of P){const c=D.C[p.e.n];p.tx=cx[c]+(r()-.5)*900;p.ty=cy[c]+(r()-.5)*900;p.vx=p.vy=0}
+   for(let it=0;it<240;it++){const al=1-it/240;
+     for(const p of P){const c=D.C[p.e.n];p.vx+=(cx[c]-p.tx)*.006*al;p.vy+=(cy[c]-p.ty)*.006*al}
+     for(const [a,b] of L){const dx=b.tx-a.tx,dy=b.ty-a.ty,d=Math.hypot(dx,dy)||1,s=(d-380)/d*.01*al;a.vx+=dx*s;a.vy+=dy*s;b.vx-=dx*s;b.vy-=dy*s}
+     for(let i=0;i<P.length;i++)for(let j=i+1;j<P.length;j++){const a=P[i],b=P[j],dx=b.tx-a.tx,dy=b.ty-a.ty,d2=dx*dx+dy*dy+1;if(d2<4e6){const s=9000*al/d2;a.vx-=dx*s;a.vy-=dy*s;b.vx+=dx*s;b.vy+=dy*s}}
+     for(const p of P){p.vx*=.8;p.vy*=.8;p.tx+=p.vx;p.ty+=p.vy}}
+   apart(400);for(let c=0;c<n;c++){const ps=P.filter(p=>D.C[p.e.n]===c);if(ps.length)labels.push({t:D.CL[c],x:ps.reduce((s,p)=>s+p.tx,0)/ps.length,y:ps.reduce((s,p)=>s+p.ty,0)/ps.length,c:1,big:1})}}};
+function relayout(){for(const p of P)p.fix=false;labels=[];(LAY[lay]||LAY.cls)()}
+const curve=()=>lay==='river'?'v':lay==='ring'?'chord':'line';
 /* つかんで動かしたとき：重なった札を，すきまを空けて押し出す（押し出された札がさらに押す） */
 function apart(n){let hit=0;for(let it=0;it<n;it++){hit=0;for(let i=0;i<P.length;i++){const a=P[i];for(let j=i+1;j<P.length;j++){const b=P[j],dx=b.tx-a.tx,dy=b.ty-a.ty,ox=(a.w+b.w)/2+GAP-Math.abs(dx),oy=(a.h+b.h)/2+GAP-Math.abs(dy);
     if(ox>0&&oy>0){hit++;const af=a===dragP?2:a.fix?1:0,bf=b===dragP?2:b.fix?1:0,wa=af>bf?0:af<bf?1:.5,wb=1-wa;
@@ -130,11 +168,14 @@ const visH=()=>sheet.hidden?H:Math.max(120,H-sheet.getBoundingClientRect().heigh
 function resize(){const r=stage.getBoundingClientRect();W=r.width;H=r.height;dpr=Math.min(window.devicePixelRatio||1,2);cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
 function bounds(ps){let a=1e9,b=1e9,c=-1e9,d=-1e9;for(const p of ps){const x=p.tx??p.x,y=p.ty??p.y;a=Math.min(a,x-p.w/2);b=Math.min(b,y-p.h/2);c=Math.max(c,x+p.w/2);d=Math.max(d,y+p.h/2)}return[a,b,c,d]}
 function frame(ps,pad,maxK){const[a,b,c,d]=bounds(ps),h=visH();to.x=(a+c)/2;to.y=(b+d)/2;to.k=Math.min(maxK||3,Math.min(W/(c-a+pad),h/(d-b+pad)))}
-function fitAll(){frame(P,160,1);fitK=to.k}
+function fitAll(){if(lay==='list'||lay==='river'){const[a0,b,c,d]=bounds(P),a=lay==='river'?a0-420:a0;to.k=Math.min(1.1,W/(c-a+60));to.x=(a+c)/2;to.y=b-60+visH()/2/to.k;fitK=Math.min(to.k,visH()/(d-b+200))}else{frame(P,160,1);fitK=to.k}}
 const S=(x,y)=>[(x-cam.x)*cam.k+W/2,(y-cam.y)*cam.k+visH()/2];
 const Wd=(sx,sy)=>[(sx-W/2)/cam.k+cam.x,(sy-visH()/2)/cam.k+cam.y];
 /* ---- 描く ---- */
 function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+/* 線の形：まっすぐ，横に流れる曲線，輪の内側を通る曲線 */
+function seg(a,b,m){ctx.moveTo(a.dx,a.dy);if(m==='v'){const dy=Math.max(80,Math.abs(b.dy-a.dy)*.5),sg=b.dy>=a.dy?1:-1;ctx.bezierCurveTo(a.dx,a.dy+dy*sg,b.dx,b.dy-dy*sg,b.dx,b.dy)}
+  else if(m==='chord')ctx.quadraticCurveTo((a.dx+b.dx)*.12,(a.dy+b.dy)*.12,b.dx,b.dy);else ctx.lineTo(b.dx,b.dy)}
 function draw(t){tick();cam.x+=(to.x-cam.x)*.14;cam.y+=(to.y-cam.y)*.14;cam.k+=(to.k-cam.k)*.14;
   const k=cam.k,vh=visH();ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle=C.bg;ctx.fillRect(0,0,W,H);
   ctx.setTransform(dpr*k,0,0,dpr*k,dpr*(W/2-cam.x*k),dpr*(vh/2-cam.y*k));
@@ -143,15 +184,16 @@ function draw(t){tick();cam.x+=(to.x-cam.x)*.14;cam.y+=(to.y-cam.y)*.14;cam.k+=(
   ctx.textAlign='center';ctx.textBaseline='middle';
   for(const g of groups()){if(!g.ps.length)continue;let a=1e9,b=1e9,c=-1e9,d=-1e9;for(const p of g.ps){a=Math.min(a,p.dx-p.w/2);b=Math.min(b,p.dy-p.h/2);c=Math.max(c,p.dx+p.w/2);d=Math.max(d,p.dy+p.h/2)}
     const fs=Math.min(150,Math.max(22,15/k)),pad=40;
-    if(mode==='cls'){rr(a-pad,b-pad-fs*1.3,c-a+pad*2,d-b+pad*2+fs*1.3,36);ctx.globalAlpha=sel?.25:.6;ctx.fillStyle=C.soft;ctx.fill();ctx.lineWidth=1.5/k;ctx.strokeStyle=C.line;ctx.stroke();
+    if(lay!=='part'){rr(a-pad,b-pad-fs*1.3,c-a+pad*2,d-b+pad*2+fs*1.3,36);ctx.globalAlpha=sel?.25:.6;ctx.fillStyle=C.soft;ctx.fill();ctx.lineWidth=1.5/k;ctx.strokeStyle=C.line;ctx.stroke();
       ctx.textAlign='left';ctx.textBaseline='top';ctx.font='700 '+fs+'px system-ui,sans-serif';ctx.globalAlpha=sel?.35:.85;ctx.fillStyle=C.mute;ctx.fillText(g.n+'（'+g.ps.length+'）',a-pad+fs*.5,b-pad-fs*1.05)}
     else{ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='700 '+fs+'px system-ui,sans-serif';ctx.globalAlpha=sel?.1:(k<.5?.5:.16);ctx.fillStyle=C.mute;ctx.fillText(g.n,(a+c)/2,(b+d)/2)}}
+  for(const l of labels){const fs=l.big?Math.min(220,Math.max(30,22/k)):Math.min(120,Math.max(18,13/k));ctx.font='700 '+fs+'px system-ui,sans-serif';ctx.textAlign=l.c?'center':l.r?'right':'left';ctx.textBaseline='middle';ctx.globalAlpha=sel?.25:l.big?.4:.8;ctx.fillStyle=C.mute;ctx.fillText(l.t,l.x,l.y)}
   ctx.globalAlpha=1;
   /* 線 */
-  ctx.lineWidth=1.2/k;ctx.strokeStyle=C.edge;ctx.globalAlpha=sel?.35:1;ctx.beginPath();for(const [a,b] of L){ctx.moveTo(a.dx,a.dy);ctx.lineTo(b.dx,b.dy)}ctx.stroke();ctx.globalAlpha=1;
+  const cv_=curve();ctx.lineWidth=1.2/k;ctx.strokeStyle=C.edge;ctx.globalAlpha=sel?.35:1;ctx.beginPath();for(const [a,b] of L)seg(a,b,cv_);ctx.stroke();ctx.globalAlpha=1;
   if(sel){ctx.lineWidth=2.4/k;ctx.setLineDash([9/k,7/k]);const off=reduce?0:-(t*.03)/k;
-    ctx.strokeStyle=C.up;ctx.lineDashOffset=off;ctx.beginPath();for(const id of sel.up){const a=pBy[id];ctx.moveTo(a.dx,a.dy);ctx.lineTo(sel.dx,sel.dy)}ctx.stroke();
-    ctx.strokeStyle=C.down;ctx.beginPath();for(const id of sel.dn){const a=pBy[id];ctx.moveTo(sel.dx,sel.dy);ctx.lineTo(a.dx,a.dy)}ctx.stroke();ctx.setLineDash([])}
+    ctx.strokeStyle=C.up;ctx.lineDashOffset=off;ctx.beginPath();for(const id of sel.up)seg(pBy[id],sel,cv_);ctx.stroke();
+    ctx.strokeStyle=C.down;ctx.beginPath();for(const id of sel.dn)seg(sel,pBy[id],cv_);ctx.stroke();ctx.setLineDash([])}
   /* 式の札 */
   const[x0,y0]=Wd(0,0),[x1,y1]=Wd(W,H);
   const order=sel?[...P].sort((a,b)=>rank(a)-rank(b)):P;
@@ -187,10 +229,10 @@ const up=ev=>{const o=pts.get(ev.pointerId);pts.delete(ev.pointerId);if(!pts.siz
   if(o&&moved<=6&&performance.now()-downAt<600&&ev.type==='pointerup'){const[hit]=hitAt(ev.clientX,ev.clientY);
     hide();if(hit)location.hash=hit.e.id;else if(sel){history.replaceState?location.hash='map':0}}};
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
-function zoomAt(sx,sy,f){const[wx,wy]=Wd(sx,sy),k=Math.max(fitK*.5,Math.min(3.2,to.k*f));to.k=cam.k=k;to.x=cam.x=wx-(sx-W/2)/k;to.y=cam.y=wy-(sy-visH()/2)/k}
+function zoomAt(sx,sy,f){const[wx,wy]=Wd(sx,sy),k=Math.max(Math.min(fitK,.05)*.5,Math.min(3.2,to.k*f));to.k=cam.k=k;to.x=cam.x=wx-(sx-W/2)/k;to.y=cam.y=wy-(sy-visH()/2)/k}
 cv.addEventListener('wheel',ev=>{ev.preventDefault();hide();const r=stage.getBoundingClientRect();zoomAt(ev.clientX-r.left,ev.clientY-r.top,Math.exp(-ev.deltaY*.0015))},{passive:false});
-const modeBtn=$('#mode'),modeName=()=>modeBtn.textContent='分け方：'+(mode==='cls'?'流れ（吸気〜タービン）':'部品');
-modeBtn.addEventListener('click',()=>{mode=mode==='cls'?'part':'cls';modeName();relayout();go2()});modeName();
+const laySel=$('#lay');laySel.value=lay;if(laySel.value!==lay){lay='cls';laySel.value=lay;relayout()}
+laySel.addEventListener('change',()=>{lay=laySel.value;try{localStorage.setItem('hi4-lay',lay)}catch(err){}relayout();go2()});
 const go2=()=>requestAnimationFrame(()=>{for(let i=0;i<40;i++)tick();if(sel)select(sel);else fitAll()});
 $('#re').addEventListener('click',()=>{relayout();go2()});
 $('#fit').addEventListener('click',()=>{if(sel)location.hash='map';else fitAll()});
