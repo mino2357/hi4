@@ -9,6 +9,7 @@ source: R-28
 
 ### E-IC01：冷却の効率（温度は，質量流量で重みを付けた 1 サイクルの平均）
 - defines: eta_ic
+- role: 出力
 - uses: T Tw Fend
 
 ```math

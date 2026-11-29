@@ -17,6 +17,8 @@ const T=[
  ['確かめることの対象に，無い式を書く',rep('checks-turbo.md','| K-07 | R-26 | 極限 | E-G01 |','| K-07 | R-26 | 極限 | E-G09 |'),['K-07 の対象 E-G09 が式に無い'],'errors'],
  ['同じ対象と種類に，違う設定を掛ける',add('checks-turbo.md','| K-16 | R-27 | 判定 | E-S01 | 別の設定 | C dp_boost |\n'),['同じ対象と種類に，違う判定：E-S01／判定'],'notes'],
  ['要求の本文が式のファイルを指していない',F=>{F.__req=r=>r.replace('docs/model/eq-shaft.md','docs/model/eq-xxx.md')},['要求 R-27 の本文が，式のファイル docs/model/eq-shaft.md を指していない'],'errors'],
+ ['出力の印を外して，つなぎ忘れにする',rep('eq-performance.md','- defines: BMEP\n- role: 出力\n','- defines: BMEP\n'),['式 E-A03 の定める量 BMEP を使う式が無い'],'errors'],
+ ['切替の値の，式の無い理由を消す',rep('assumptions.md','1 次元：スクロールを管の式','（消した）：スクロールを管の式'),['切替「タービンのスクロール」の値「1 次元」に'],'errors'],
  ['入力の量を式で定める',rep('eq-boost.md','- defines: p_boost\n','- defines: p_st\n'),['種類「入力」の量 p_st を定めている'],'errors'],
 ];
 let bad=0;for(const[name,mut,want,where]of T){const F=Object.assign({},files);mut(F);const RQ=Object.assign({},reqs);if(F.__req){for(const k of Object.keys(RQ))RQ[k]=F.__req(RQ[k]);delete F.__req}const A=M.analyze(F,RQ),out=A[where].join('\n'),miss=want.filter(w=>!out.includes(w));

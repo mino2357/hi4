@@ -13,7 +13,7 @@ function analyze(files,reqs){const errors=[],notes=[],E=m=>errors.push(m);
  /* 木 */
  const nodes=new Set((files['tree.md']||'').split('\n').map(l=>/^\s*- (.+)$/.exec(l)).filter(Boolean).map(m=>m[1].trim()));
  /* 仮定 */
- const AS={};for(const r of rows(files['assumptions.md']||'')){AS[r[0]]={type:r[1],values:r[2].split('／').map(s=>s.trim()),chosen:r[3]};
+ const AS={};for(const r of rows(files['assumptions.md']||'')){AS[r[0]]={type:r[1],values:r[2].split('／').map(s=>s.trim()),chosen:r[3],noeq:(r[5]||'').split(/[．。]/).map(x=>(/^\s*([^：]+)：/.exec(x)||[])[1]).filter(Boolean).map(x=>x.trim())};
   if(!['決定','切替'].includes(r[1]))E('assumptions.md：'+r[0]+' の種類「'+r[1]+'」は使えない');if(r[1]==='決定'&&!AS[r[0]].values.includes(r[3]))E('assumptions.md：'+r[0]+' の選んだ値「'+r[3]+'」が値の中に無い')}
  /* 量 */
  const qs={};for(const f of Object.keys(files).filter(f=>/^quantities-/.test(f)))for(const r of rows(files[f])){const q={id:r[0],tex:r[1],mean:r[2],unit:r[3],kind:r[4],node:r[5],file:f};
@@ -22,7 +22,7 @@ function analyze(files,reqs){const errors=[],notes=[],E=m=>errors.push(m);
  const eqs=[],e_src={};for(const f of Object.keys(files).filter(f=>/^eq-/.test(f))){const t=files[f],fm=/^---\n([\s\S]*?)\n---\n/.exec(t),node=fm&&(/^node: (.+)$/m.exec(fm[1])||[])[1];
   if(!node||!nodes.has(node)){E(f+'：node が無いか，木に無い');continue}
   for(const b of t.split(/^### /m).slice(1)){const h=/^(E-[A-Z]{1,2}\d\d)：(.*)$/m.exec(b);if(!h){E(f+'：式の見出しが読めない：'+b.split('\n')[0]);continue}
-   const g=k=>(new RegExp('^- '+k+': (.*)$','m').exec(b)||[])[1]||'',e={id:h[1],title:h[2],node,file:f,defines:list(g('defines')),uses:list(g('uses')),kind:g('kind'),assumes:g('assumes'),variant:g('variant'),math:/```math\n[\s\S]*?\n```/.test(b)};
+   const g=k=>(new RegExp('^- '+k+': (.*)$','m').exec(b)||[])[1]||'',e={id:h[1],title:h[2],node,file:f,defines:list(g('defines')),uses:list(g('uses')),kind:g('kind'),role:g('role'),assumes:g('assumes'),variant:g('variant'),math:/```math\n[\s\S]*?\n```/.test(b)};
    if(eqs.some(x=>x.id===e.id))E(f+'：式 '+e.id+' が重なる');if(!e.math)E(f+'：式 '+e.id+' に式（```math）が無い');eqs.push(e)}
   e_src[f]=list((/^source: (.*)$/m.exec(fm[1])||[])[1]).filter(x=>/^R-\d\d$/.test(x))}
  /* 1，2，5：式ごと */
@@ -54,6 +54,10 @@ function analyze(files,reqs){const errors=[],notes=[],E=m=>errors.push(m);
   let idx=0;const st=[],on={},ind={},low={};const sc=v=>{ind[v]=low[v]=idx++;st.push(v);on[v]=1;for(const w of G[v]){if(ind[w]===undefined){sc(w);low[v]=Math.min(low[v],low[w])}else if(on[w])low[v]=Math.min(low[v],ind[w])}
    if(low[v]===ind[v]){const c=[];let w;do{w=st.pop();on[w]=0;c.push(w)}while(w!==v);if(c.length>1){const t=c.sort().join(' ');if(!loops.has(t)){loops.add(t);notes.push('連立して解く組'+(F.label?'［'+F.label+'］':'')+'：'+t)}}}};
   for(const q of dq)if(ind[q]===undefined)sc(q)}
+ /* 9：定めた量をどの式も使わない式（出力，初期値，手順は - role: で示す）．10：切替の値に，その値の式か，式の無い理由がある */
+ {const usedAll=new Set(eqs.flatMap(e=>e.uses));for(const e of eqs)if(!e.role&&e.defines.length&&e.defines.every(q=>!usedAll.has(q)))E(e.file+'：式 '+e.id+' の定める量 '+e.defines.join(' ')+' を使う式が無い（つなぎ忘れか．出力なら - role: 出力，初期値なら 初期値，計算の手順なら 手順）');
+  for(const e of eqs)if(e.role&&!['出力','初期値','手順'].includes(e.role))E(e.file+'：式 '+e.id+' の role「'+e.role+'」は使えない（出力，初期値，手順）');
+  for(const g of SW)for(const v of AS[g].values)if(!eqs.some(e=>e.variant===g+'='+v)&&!AS[g].noeq.includes(v))E('assumptions.md：切替「'+g+'」の値「'+v+'」に，その値の式も，新しい式の無い理由も無い')}
  /* 6：確かめること */
  const ks=[];for(const f of Object.keys(files).filter(f=>/^checks-/.test(f)))for(const r of rows(files[f])){const k={id:r[0],crit:r[1],type:r[2],target:list(r[3]).filter(x=>x!=='–'),text:r[4],tol:r[5],file:f};ks.push(k);
   if(!/^R-\d\d$/.test(k.crit))E(f+'：'+k.id+' の基準「'+k.crit+'」が読めない');
@@ -87,7 +91,7 @@ function readAll(){const files={};for(const f of fs.readdirSync(dir))if(f.endsWi
 function reqHash(files,r,body){const h=require('crypto').createHash('sha1'),ids=new Set();
  /* 要求の本文が名指しする式（E-P01〜E-P09 のような範囲を含む）だけを数える．同じファイルのほかの式が変わっても，承認は古くならない */
  for(const m of (body||'').matchAll(/E-([A-Z]{1,2})(\d\d)(?:〜E-\1(\d\d))?/g)){const a=+m[2],b=m[3]?+m[3]:a;for(let k=a;k<=b;k++)ids.add('E-'+m[1]+String(k).padStart(2,'0'))}
- for(const f of Object.keys(files).filter(f=>/^eq-/.test(f)).sort())for(const b of files[f].split(/^### /m).slice(1)){const id=(/^(E-[A-Z]{1,2}\d\d)：/.exec(b)||[])[1];if(ids.has(id))h.update(b.trim())}
+ for(const f of Object.keys(files).filter(f=>/^eq-/.test(f)).sort())for(const b of files[f].split(/^### /m).slice(1)){const id=(/^(E-[A-Z]{1,2}\d\d)：/.exec(b)||[])[1];if(ids.has(id))h.update(b.trim().replace(/^- role: .*\n/m,''))}
  for(const f of Object.keys(files).filter(f=>/^checks-/.test(f)).sort())for(const l of files[f].split('\n'))if(new RegExp('^\\| K-\\d+ \\| '+r+' \\|').test(l))h.update(l+'\n');
  return h.digest('hex').slice(0,16)}
 const apFile=path.join(dir,'approved.json'),readAp=()=>fs.existsSync(apFile)?JSON.parse(fs.readFileSync(apFile,'utf8')):{};

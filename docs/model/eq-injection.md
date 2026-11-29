@@ -32,6 +32,7 @@ source: D-12 R-15
 
 ### E-I04：排気弁から出た未燃の空気
 - defines: m_sc
+- role: 出力
 - uses: Fend
 
 ```math
@@ -40,6 +41,7 @@ m_{sc} = \oint \dot m_{ex}\,Y_{a}\,dt
 
 ### E-I05：trapping ratio
 - defines: TR
+- role: 出力
 - uses: Fend mY_u
 
 ```math

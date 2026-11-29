@@ -17,6 +17,7 @@ p'(t) = \sum_{e \in \{\text{尾管の出口},\ \text{吸気口}\}} \frac{1}{4\pi
 
 ### E-SN02：再生する波形（周期定常の 1 サイクルを，実際の長さ $4\pi/\omega$ で繰り返す）
 - defines: s_snd
+- role: 出力
 - uses: p_snd p_fs f_smp omega
 
 ```math
@@ -25,6 +26,7 @@ s_n = \operatorname{clip}\!\left(\frac{p'(n/f_s)}{p_{fs}},\ -1,\ 1\right)
 
 ### E-SN03：音圧レベル
 - defines: L_p
+- role: 出力
 - uses: p_snd
 
 ```math

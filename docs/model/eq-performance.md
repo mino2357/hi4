@@ -9,6 +9,7 @@ $\oint$ は 1 サイクル（クランク角で $4\pi$）の積分．$t_{cyc} = 
 
 ### E-A01：図示平均有効圧（気筒ごと）
 - defines: IMEP
+- role: 出力
 - uses: p_cyl dVdth Vd
 
 ```math
@@ -25,6 +26,7 @@ T_b = \frac{W_b}{4\pi}
 
 ### E-A03：正味平均有効圧
 - defines: BMEP
+- role: 出力
 - uses: T_brake Vd
 
 ```math
@@ -49,6 +51,7 @@ P_b = \frac{W_b}{t_{cyc}}
 
 ### E-A06：燃料消費率
 - defines: BSFC
+- role: 出力
 - uses: mdot_f P_brake
 
 ```math
@@ -57,6 +60,7 @@ P_b = \frac{W_b}{t_{cyc}}
 
 ### E-A07：正味熱効率
 - defines: eta_th
+- role: 出力
 - uses: W_brk E_fuel
 
 ```math
@@ -65,6 +69,7 @@ P_b = \frac{W_b}{t_{cyc}}
 
 ### E-A08：体積効率（気筒ごと）
 - defines: eta_v
+- role: 出力
 - uses: mY_u rho_ref Vd
 
 ```math
@@ -121,6 +126,7 @@ Q_{w,p} = -\oint \Big(\sum_{\text{セル}} q_w A_i + \sum_{\text{容積}} \dot Q
 
 ### E-A15：熱勘定（保存の誤差を定める）
 - defines: eps_res
+- role: 出力
 - uses: E_fuel W_brk W_fric W_ftc Q_cylw Q_pipew dH_sens E_ub
 - kind: 釣り合い
 
@@ -202,6 +208,7 @@ E_{ub,g} = \oint \sum_b \dot m_b\,(1 - Y_f)\sum_i w_i H_{u,i}\,dt
 
 ### E-A25：ガス交換の効率（過給で吸気の圧力が排気の圧力より高いと $W_p \gt 0$ で，$1$ を超える）
 - defines: eta_ge
+- role: 出力
 - uses: W_ind W_pump
 
 ```math
@@ -210,6 +217,7 @@ E_{ub,g} = \oint \sum_b \dot m_b\,(1 - Y_f)\sum_i w_i H_{u,i}\,dt
 
 ### E-A26：機関の機械効率（過給機の軸の機械効率 $\eta_m$ とは別の量）
 - defines: eta_me
+- role: 出力
 - uses: W_brk W_ind
 
 ```math

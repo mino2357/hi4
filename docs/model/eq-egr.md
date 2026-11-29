@@ -9,6 +9,7 @@ source: R-22
 
 ### E-EG01：EGR 率
 - defines: x_egr
+- role: 出力
 - uses: Fend
 
 ```math

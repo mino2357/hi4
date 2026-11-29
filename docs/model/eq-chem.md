@@ -5,7 +5,7 @@ source: D-23 D-24 R-13 R-17
 
 # 式：既燃ガスの化学（筒内，管，容積で共通）
 
-種は 10 種（$\mathrm{CO_2}$，$\mathrm{H_2O}$，$\mathrm{N_2}$，$\mathrm{O_2}$，$\mathrm{CO}$，$\mathrm{H_2}$，$\mathrm{H}$，$\mathrm{O}$，$\mathrm{OH}$，$\mathrm{NO}$）．元素の量 $b_j$（C，H，O，N）は，燃料の蒸気を除く成分から決まる．導出は D-23，D-24．
+管と容積と筒内で運ぶ成分は，基底の 4 成分（未燃の空気，燃料の蒸気，既燃ガスの空気由来，既燃ガスの燃料由来．質量分率の和は $1$）と，その中の内訳の CO と NO の質量分率．反応で変わるのは内訳の CO と NO だけで，基底の 4 成分と元素の量は反応で変わらない．種は 10 種（$\mathrm{CO_2}$，$\mathrm{H_2O}$，$\mathrm{N_2}$，$\mathrm{O_2}$，$\mathrm{CO}$，$\mathrm{H_2}$，$\mathrm{H}$，$\mathrm{O}$，$\mathrm{OH}$，$\mathrm{NO}$）．元素の量 $b_j$（C，H，O，N）は，燃料の蒸気を除く基底の 3 成分から決まる．与えた $n_{\mathrm{CO}}$，$n_{\mathrm{NO}}$ が元素の量から作れる範囲（$n_{\mathrm{CO}} \le b_{\mathrm{C}}$，$n_{\mathrm{NO}} \le b_{\mathrm{N}}$，$n_{\mathrm{CO}} + n_{\mathrm{NO}} \le b_{\mathrm{O}}$）を数値の誤差で外れたときは，その範囲に縮めてから平衡を解き，縮めた量を記録する．拘束した平衡は，管のセル（E-R02），容積（E-R06），未燃部（E-R07），既燃部（E-R08）のそれぞれで解く（同じ関数）．導出は D-23，D-24．
 
 ### E-R01：拘束しない平衡（反応速度の式の基準）
 - defines: c_eq
@@ -15,7 +15,7 @@ source: D-23 D-24 R-13 R-17
 \min_{n}\ \sum_i n_i\left[\mu_i^{\circ}(T) + \bar R T \ln\frac{x_i\,p}{p^{\circ}}\right] \qquad \text{subject to} \quad \sum_i a_{ji} n_i = b_j, \quad n_i \ge 0
 ```
 
-### E-R02：拘束した平衡（CO と NO は反応速度の式で決まった量．残りの 8 種を定める）
+### E-R02：拘束した平衡（管のセル．CO と NO は反応速度の式で決まった量．残りの 8 種を定める）
 - defines: n_rest
 - uses: T p Y g0
 - assumes: 既燃ガスの化学=拘束した平衡と反応速度
@@ -24,26 +24,53 @@ source: D-23 D-24 R-13 R-17
 \min_{n}\ G(T, p, n) \qquad \text{subject to} \quad \sum_i a_{ji} n_i = b_j, \quad n_{\mathrm{CO}},\ n_{\mathrm{NO}} \text{ は与えた値}, \quad n_i \ge 0
 ```
 
-### E-R03：CO の反応速度
+### E-R03：CO の反応速度（割り算の無い形．平衡の CO が $0$ でも特異にならない．時間積分は，係数をステップの初めの値に固定して指数の形で厳密に進める：$[\mathrm{CO}]^{n+1} = [\mathrm{CO}]_e + ([\mathrm{CO}]^n - [\mathrm{CO}]_e)\,e^{-\lambda_{\mathrm{CO}}\Delta t}$．刻みによらず負にならない）
 - defines: wCO
 - uses: c_eq k_rate Y rho
 
 ```math
-\dot w_{\mathrm{CO}} = (R_a + R_c)\left(1 - \frac{[\mathrm{CO}]}{[\mathrm{CO}]_e}\right), \qquad R_a = k_a^{+}[\mathrm{CO}]_e[\mathrm{OH}]_e, \quad R_c = k_c^{-}[\mathrm{CO}]_e[\mathrm{O_2}]_e
+\dot w_{\mathrm{CO}} = \lambda_{\mathrm{CO}}\big([\mathrm{CO}]_e - [\mathrm{CO}]\big), \qquad \lambda_{\mathrm{CO}} = k_a^{+}[\mathrm{OH}]_e + k_c^{-}[\mathrm{O_2}]_e
 ```
 
-### E-R04：NO の反応速度（拡大 Zeldovich 機構．N は準定常）
+### E-R04：NO の反応速度（拡大 Zeldovich 機構．N は準定常．平衡の NO が $0$ に近づいても割り算が特異にならない形．分母が $0$ のときは $\dot w_{\mathrm{NO}} = 0$．時間積分は後退 Euler で，根は $[\mathrm{NO}]^n$ と $[\mathrm{NO}]_e$ の間に 1 つだけある）
 - defines: wNO
 - uses: c_eq k_rate Y rho
 
 ```math
-\dot w_{\mathrm{NO}} = \frac{2R_1\,(1 - \alpha^2)}{1 + K\alpha}, \qquad \alpha = \frac{[\mathrm{NO}]}{[\mathrm{NO}]_e}, \quad K = \frac{R_1}{R_2 + R_3}, \quad R_1 = k_1^{+}[\mathrm{O}]_e[\mathrm{N_2}]_e, \ R_2 = k_2^{+}[\mathrm{N}]_e[\mathrm{O_2}]_e, \ R_3 = k_3^{+}[\mathrm{N}]_e[\mathrm{OH}]_e
+\dot w_{\mathrm{NO}} = \frac{2R_1 S\,\big([\mathrm{NO}]_e^2 - [\mathrm{NO}]^2\big)}{S\,[\mathrm{NO}]_e^2 + R_1[\mathrm{NO}]}, \qquad R_1 = k_1^{+}[\mathrm{O}]_e[\mathrm{N_2}]_e, \quad S = k_2^{-}[\mathrm{O}]_e + k_3^{-}[\mathrm{H}]_e
 ```
 
-### E-R05：成分の生成の速さ（CO と NO の分．残りは元素の保存から）
+### E-R05：成分の生成の速さ（反応で変わるのは内訳の CO と NO だけ．基底の 4 成分と元素の量は変わらない）
 - defines: omega_k
 - uses: wCO wNO
 
 ```math
-\dot\omega_{\mathrm{CO}} = M_{\mathrm{CO}}\,\dot w_{\mathrm{CO}}, \qquad \dot\omega_{\mathrm{NO}} = M_{\mathrm{NO}}\,\dot w_{\mathrm{NO}}, \qquad \sum_k \dot\omega_k = 0
+\dot\omega_{\mathrm{CO}} = M_{\mathrm{CO}}\,\dot w_{\mathrm{CO}}, \qquad \dot\omega_{\mathrm{NO}} = M_{\mathrm{NO}}\,\dot w_{\mathrm{NO}}, \qquad \dot\omega_k = 0 \quad (k \text{ は基底の 4 成分})
+```
+
+### E-R06：拘束した平衡（容積．式は E-R02 と同じ）
+- defines: n_rest_V
+- uses: T_V p0 Y_V g0
+- assumes: 既燃ガスの化学=拘束した平衡と反応速度
+
+```math
+\min_{n}\ G(T_V, p_0, n) \qquad \text{subject to} \quad \sum_i a_{ji} n_i = b_j, \quad n_{\mathrm{CO}},\ n_{\mathrm{NO}} \text{ は与えた値}, \quad n_i \ge 0
+```
+
+### E-R07：拘束した平衡（未燃部．式は E-R02 と同じ）
+- defines: n_rest_u
+- uses: T_u p_cyl mY_u m_u g0
+- assumes: 既燃ガスの化学=拘束した平衡と反応速度
+
+```math
+\min_{n}\ G(T_u, p, n) \qquad \text{subject to} \quad \sum_i a_{ji} n_i = b_{j,u}, \quad n_{\mathrm{CO}},\ n_{\mathrm{NO}} \text{ は与えた値}, \quad n_i \ge 0
+```
+
+### E-R08：拘束した平衡（既燃部．式は E-R02 と同じ）
+- defines: n_rest_b
+- uses: T_b p_cyl mY_b m_b g0
+- assumes: 既燃ガスの化学=拘束した平衡と反応速度
+
+```math
+\min_{n}\ G(T_b, p, n) \qquad \text{subject to} \quad \sum_i a_{ji} n_i = b_{j,b}, \quad n_{\mathrm{CO}},\ n_{\mathrm{NO}} \text{ は与えた値}, \quad n_i \ge 0
 ```

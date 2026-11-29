@@ -9,6 +9,7 @@ source: R-27
 
 ### E-M01：軸の仕事の釣り合い
 - defines: omega_0
+- role: 初期値
 - uses: eta_m P_t P_c
 - assumes: 定常点の出発点=簡易計算
 
@@ -27,6 +28,7 @@ source: R-27
 
 ### E-M03：過給圧の条件
 - defines: A_wg_0
+- role: 初期値
 - uses: p_boost_0 p_target
 - assumes: 定常点の出発点=簡易計算
 

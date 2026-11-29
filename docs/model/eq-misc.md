@@ -23,7 +23,7 @@ A_{rv} = \begin{cases} A_{rv,max} & \text{開いている} \\ 0 & \text{閉じ�
 
 ### E-TH03：再循環弁の流量（コンプレッサの出口側から入口側へ）
 - defines: mdot_rv
-- uses: A_rv p2 p01 T01 h02
+- uses: A_rv p2 p01 T01 h02 Psi
 
 ```math
 \dot m_{rv} = A_{rv}\,\frac{p_2}{\sqrt{R T_2}}\,\Psi\!\left(\frac{p_{01}}{p_2}\right)
