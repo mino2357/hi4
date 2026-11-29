@@ -171,15 +171,24 @@
 | R-35 | 損失の内訳 | 承認（2026-11-29） | P-53 | R-20 | – | `requirements/R-35.md`（686） | 12466 |
 | R-36 | 仕事で見た損失の分解（時間損失，冷却損失） | 承認（2026-11-29） | P-53 | R-35 | – | `requirements/R-36.md`（721） | 13187 |
 
-## 6. そのほかのファイル
+## 6. 仕様（S）
+
+状態：案 2，承認 0．もとにするのは承認された要件だけ．「案」は利用者の承認の前で，実装のもとにしない．
+
+| 番号 | 題 | 状態 | もとの要件 | 前提 | ファイル | 読む範囲 |
+| :--- | :--- | :--- | :--- | :--- | :--- | ---: |
+| S-01 | 段階 1a：管の内部の計算（比熱が一定の気体），窓口，速さの測定 | 案 | R-01 R-02 R-04 R-05 R-06 | – | `spec/S-01.md`（2657） | 15498 |
+| S-02 | 段階 1a：管端（絞りを介した容器）と壁 | 案 | R-03 R-04 R-05 | S-01 | `spec/S-02.md`（1703） | 9361 |
+
+## 7. そのほかのファイル
 
 | ファイル | 字数 |
 | :--- | ---: |
 | `CLAUDE.md` | 4925 |
 | `README.md` | 372 |
-| `tools/dev/decide.js` | 2373 |
-| `tools/dev/docs.js` | 6164 |
-| `tools/dev/index.js` | 4281 |
+| `tools/dev/decide.js` | 2422 |
+| `tools/dev/docs.js` | 6761 |
+| `tools/dev/index.js` | 4685 |
 | `tools/dev/model.js` | 14999 |
 | `tools/dev/model_graph.js` | 7604 |
 | `tools/dev/model_graph.tpl.html` | 29058 |
@@ -203,4 +212,5 @@
 | `docs/changes/2026-11-29-remaining-12.md` | 1267 |
 | `docs/changes/2026-11-29-review-fixes-2.md` | 1266 |
 | `docs/changes/2026-11-29-review-fixes.md` | 1991 |
+| `docs/changes/2026-11-29-spec-stage1a.md` | 665 |
 | `docs/changes/2026-11-29-thermo-composition.md` | 973 |

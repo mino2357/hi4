@@ -13,10 +13,12 @@ const KIND={
     vocab:{status:['未決','決定'],decides:['利用者','仕様']},heads:['決めること','判断の材料','選択肢','決定']},
  G:{dir:'plan',name:'企画',keys:['id','title','mentions'],vocab:{},heads:[]},
  R:{dir:'requirements',name:'要件',keys:['id','title','status','decided','phenomena','requires','design','mentions'],
-    vocab:{status:['案','承認']},heads:['要求','受入基準']}};
+    vocab:{status:['案','承認']},heads:['要求','受入基準']},
+ S:{dir:'spec',name:'仕様',keys:['id','title','status','decided','reqs','requires','design','mentions'],
+    vocab:{status:['案','承認']},heads:['範囲','手順','テスト','測ること']}};
 const LIMIT={fragment:8000,scope:30000};   /* 字数の上限：断片 1 つ，1 つの番号の読む範囲の合計 */
 const ALWAYS=['CLAUDE.md','docs/INDEX.md'];  /* どの作業でも読む */
-const IDRE=/\b[PDQGR]-\d\d\b/g,kindOf=id=>id[0],list=s=>(s||'').split(/\s+/).filter(Boolean),len=s=>[...s].length;
+const IDRE=/\b[PDQGRS]-\d\d\b/g,kindOf=id=>id[0],list=s=>(s||'').split(/\s+/).filter(Boolean),len=s=>[...s].length;
 function load(){const items=[],errors=[],byId={};
  for(const k of Object.keys(KIND)){const K=KIND[k],dir=path.join(root,'docs',K.dir);if(!fs.existsSync(dir))continue;
   for(const f of fs.readdirSync(dir).sort()){const file='docs/'+K.dir+'/'+f,e=m=>errors.push(file+'：'+m),text=fs.readFileSync(path.join(dir,f),'utf8');
@@ -41,6 +43,7 @@ function scope(byId,items,id){const out=[],has=new Set(),add=(i,why)=>{if(byId[i
  if(it.kind==='P'){for(const r of closure(byId,id,'requires'))add(r,'前提の現象');for(const d of list(it.fm.design)){add(d,'設計の案');for(const r of closure(byId,d,'requires'))add(r,'設計の案の前提')}}
  if(it.kind==='D')for(const r of closure(byId,id,'requires'))add(r,'前提');
  if(it.kind==='R'){for(const r of closure(byId,id,'requires'))add(r,'前提の要件');for(const p of list(it.fm.phenomena))add(p,'もとの現象');for(const d of list(it.fm.design)){add(d,'設計の案');for(const r of closure(byId,d,'requires'))add(r,'設計の案の前提')}}
+ if(it.kind==='S'){for(const r of closure(byId,id,'requires'))add(r,'前提の仕様');for(const r of list(it.fm.reqs)){add(r,'もとの要件');for(const d of list(byId[r]&&byId[r].fm.design))add(d,'要件の設計の案')}for(const d of list(it.fm.design)){add(d,'設計の案');for(const r of closure(byId,d,'requires'))add(r,'設計の案の前提')}}
  if(it.kind==='P')for(const q of items)if(q.kind==='R'&&list(q.fm.phenomena).includes(id))add(q.id,'この現象の要件');
  if(it.kind==='Q')for(const a of list(it.fm.affects))add(a,'決定が関わる項目');
  const ids=new Set(out.map(o=>o.id));for(const q of items)if(q.kind==='Q'&&list(q.fm.affects).some(a=>ids.has(a)))add(q.id,q.fm.status==='未決'?'関わる未決':'関わる決定');
@@ -48,8 +51,9 @@ function scope(byId,items,id){const out=[],has=new Set(),add=(i,why)=>{if(byId[i
 const scopeSize=(byId,sc)=>sc.reduce((a,o)=>a+byId[o.id].n,0);
 /* 断片をまたぐ点検 */
 function check(L){const{items,byId,errors}=L,E=(it,m)=>errors.push(it.file+'：'+m);
- for(const it of items){const fm=it.fm,decl=new Set([it.id,...list(fm.requires),...list(fm.design),...list(fm.affects),...list(fm.phenomena)]);
-  for(const k of['requires','design','affects','mentions','phenomena'])for(const r of list(fm[k])){if(!byId[r])E(it,k+' の '+r+' が無い');
+ for(const it of items){const fm=it.fm,decl=new Set([it.id,...list(fm.requires),...list(fm.design),...list(fm.affects),...list(fm.phenomena),...list(fm.reqs)]);
+  for(const k of['requires','design','affects','mentions','phenomena','reqs'])for(const r of list(fm[k])){if(!byId[r])E(it,k+' の '+r+' が無い');
+   if(k==='reqs'&&byId[r]&&(byId[r].kind!=='R'||byId[r].fm.status!=='承認'))E(it,'reqs は承認された要件だけ（'+r+'）');
    if(k==='phenomena'&&byId[r]&&(byId[r].kind!=='P'||byId[r].fm.status!=='採用'))E(it,'phenomena は採用の現象だけ（'+r+'）');
    if(k==='requires'&&kindOf(r)!==it.kind)E(it,'requires は同じ種類の番号だけ（'+r+'）');if(k==='design'&&r[0]!=='D')E(it,'design は D だけ（'+r+'）')}
   const inBody=new Set(it.body.match(IDRE)||[]),men=new Set(list(fm.mentions));
