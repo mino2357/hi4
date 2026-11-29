@@ -53,7 +53,7 @@ const scopeSize=(byId,sc)=>sc.reduce((a,o)=>a+byId[o.id].n,0);
 function check(L){const{items,byId,errors}=L,E=(it,m)=>errors.push(it.file+'：'+m);
  for(const it of items){const fm=it.fm,decl=new Set([it.id,...list(fm.requires),...list(fm.design),...list(fm.affects),...list(fm.phenomena),...list(fm.reqs)]);
   for(const k of['requires','design','affects','mentions','phenomena','reqs'])for(const r of list(fm[k])){if(!byId[r])E(it,k+' の '+r+' が無い');
-   if(k==='reqs'&&byId[r]&&(byId[r].kind!=='R'||byId[r].fm.status!=='承認'))E(it,'reqs は承認された要件だけ（'+r+'）');
+   if(k==='reqs'&&byId[r]&&byId[r].kind!=='R')E(it,'reqs は要件だけ（'+r+'）');if(k==='reqs'&&byId[r]&&fm.status==='承認'&&byId[r].fm.status!=='承認')E(it,'承認した仕様のもとの要件 '+r+' が「'+byId[r].fm.status+'」（要件を承認してから仕様を承認する）');
    if(k==='phenomena'&&byId[r]&&(byId[r].kind!=='P'||byId[r].fm.status!=='採用'))E(it,'phenomena は採用の現象だけ（'+r+'）');
    if(k==='requires'&&kindOf(r)!==it.kind)E(it,'requires は同じ種類の番号だけ（'+r+'）');if(k==='design'&&r[0]!=='D')E(it,'design は D だけ（'+r+'）')}
   const inBody=new Set(it.body.match(IDRE)||[]),men=new Set(list(fm.mentions));

@@ -2448,14 +2448,14 @@ f = k_f \times \begin{cases} (f\,Re)_{lam}/Re & 0 \lt Re < 2300 \\ 0.0791\,Re^{-
 
 <a id="E-F04"></a>
 
-#### E-F04：熱伝達率（Reynolds–Colburn の相似．下限は層流の Nusselt 数 3.66．層流は $f\rho\lvert u\rvert = k_f (f\,Re)_{lam}\,\mu/D$ の形で書くので，$u = 0$ でも有限）
+#### E-F04：熱伝達率（層流は，十分に発達した円管の壁温が一定のときの Nusselt 数 3.66．乱流は Reynolds–Colburn の相似で，下限は層流の値．$u = 0$ でも有限）
 
 ```math
-h_c = k_h \times \max\!\left(\frac{G}{2}\,c_p\,Pr^{-2/3},\ \ 3.66\,\frac{c_p\,\mu}{Pr\,D}\right), \qquad G = \begin{cases} k_f\,(f\,Re)_{lam}\,\dfrac{\mu}{D} & Re < 2300 \\ f\,\rho\lvert u\rvert & Re \ge 2300 \end{cases}, \qquad c_p = c_v + R
+h_c = k_h \times \begin{cases} 3.66\,\dfrac{c_p\,\mu}{Pr\,D} & Re < 2300 \\[1.5ex] \max\!\left(\dfrac{f}{2}\,\rho\lvert u\rvert c_p\,Pr^{-2/3},\ \ 3.66\,\dfrac{c_p\,\mu}{Pr\,D}\right) & Re \ge 2300 \end{cases}, \qquad c_p = c_v + R
 ```
 
 - 定める量：$h_c$ 壁面の熱伝達率［W/(m²·K)］
-- 使う量：$f$ ← [`E-F02`](#E-F02)，$\rho$ ← [`E-P05`](#E-P05)，$u$ ← [`E-P06`](#E-P06)，$Re$ ← [`E-F01`](#E-F01)，$k_f$（設定），$(f\,Re)_{lam}$（設定），$c_v$ ← [`E-H04`](#E-H04)，$R$ ← [`E-H02`](#E-H02)，$Pr$（設定），$k_h$（設定），$\mu$（設定），$D$（設定）
+- 使う量：$f$ ← [`E-F02`](#E-F02)，$\rho$ ← [`E-P05`](#E-P05)，$u$ ← [`E-P06`](#E-P06)，$Re$ ← [`E-F01`](#E-F01)，$c_v$ ← [`E-H04`](#E-H04)，$R$ ← [`E-H02`](#E-H02)，$Pr$（設定），$k_h$（設定），$\mu$（設定），$D$（設定）
 - 上流：[`E-F02`](#E-F02) [`E-P05`](#E-P05) [`E-P06`](#E-P06) [`E-F01`](#E-F01) [`E-H04`](#E-H04) [`E-H02`](#E-H02)
 - 下流：[`E-F05`](#E-F05)
 - 確かめること：K-38（不等式，判定 –）
@@ -2651,7 +2651,7 @@ u_b + \frac{2 a_b}{\gamma - 1} = u_i + \frac{2 a_i}{\gamma - 1}, \qquad a_b = \s
 #### E-E07：喉の条件（亜音速は圧力，チョークは音速）
 
 ```math
-\begin{cases} p_t = p_0 \ (u_b > 0), \quad p_t = p_b \ (u_b < 0) & u_t < a_t \\ u_t = a_t & \text{チョーク} \end{cases}
+\begin{cases} p_t = p_{0,J} \ (u_b > 0), \quad p_t = p_b \ (u_b < 0) & u_t < a_t \\ u_t = a_t & \text{チョーク} \end{cases}
 ```
 
 - 定める量：$p_t$ 喉の圧力［Pa］
@@ -4082,13 +4082,13 @@ E_{rel} = \sum_{n=1}^{4}\left[E_{ch,n}(\theta_{IVC}) - E_{ch,n}(\theta_{EVO}) + 
 | `mu` | $\mu$ | 粘性係数 | Pa·s | 設定 | – | [`E-X08`](#E-X08) [`E-F01`](#E-F01) [`E-F03`](#E-F03) [`E-F04`](#E-F04) |
 | `Pr` | $Pr$ | Prandtl 数 | – | 設定 | – | [`E-F04`](#E-F04) |
 | `Tw` | $T_w$ | 壁温（固定なら初めの値のまま．熱容量を持たせるとセルごとに変わる） | K | 状態 | [`E-U00`](#E-U00) [`E-U01`](#E-U01) [`E-U02`](#E-U02) | [`E-IC01`](#E-IC01) [`E-F05`](#E-F05) |
-| `fRe` | $(f\,Re)_{lam}$ | 層流の摩擦係数と Reynolds 数の積（円管 $16$，正方形のセル $14.2$） | – | 設定 | – | [`E-F02`](#E-F02) [`E-F03`](#E-F03) [`E-F04`](#E-F04) |
+| `fRe` | $(f\,Re)_{lam}$ | 層流の摩擦係数と Reynolds 数の積（円管 $16$，正方形のセル $14.2$） | – | 設定 | – | [`E-F02`](#E-F02) [`E-F03`](#E-F03) |
 | `Cw` | $C_w$ | 壁の熱容量（セルごと） | J/K | 設定 | – | [`E-U01`](#E-U01) |
 | `Ai` | $A_i$ | 壁の内側の面積（セルごと） | m² | 設定 | – | [`E-A14`](#E-A14) [`E-U01`](#E-U01) [`E-U02`](#E-U02) |
 | `he` | $h_e$ | 壁の外側の熱伝達率 | W/(m²·K) | 設定 | – | [`E-U01`](#E-U01) [`E-U02`](#E-U02) |
 | `Ae` | $A_e$ | 壁の外側の面積（セルごと） | m² | 設定 | – | [`E-U01`](#E-U01) [`E-U02`](#E-U02) |
 | `Tamb` | $T_{amb}$ | 周りの温度 | K | 設定 | – | [`E-U01`](#E-U01) [`E-U02`](#E-U02) |
-| `kf` | $k_f$ | 摩擦係数の倍率（管ごと） | – | 設定 | – | [`E-F02`](#E-F02) [`E-F03`](#E-F03) [`E-F04`](#E-F04) |
+| `kf` | $k_f$ | 摩擦係数の倍率（管ごと） | – | 設定 | – | [`E-F02`](#E-F02) [`E-F03`](#E-F03) |
 | `kh` | $k_h$ | 熱伝達の倍率（管ごと） | – | 設定 | – | [`E-F04`](#E-F04) |
 | `Re` | $Re$ | Reynolds 数 | – | 未知 | [`E-F01`](#E-F01) | [`E-F02`](#E-F02) [`E-F03`](#E-F03) [`E-F04`](#E-F04) |
 | `f` | $f$ | Fanning の摩擦係数 | – | 未知 | [`E-F02`](#E-F02) | [`E-F03`](#E-F03) [`E-F04`](#E-F04) |

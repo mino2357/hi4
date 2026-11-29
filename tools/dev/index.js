@@ -29,7 +29,7 @@ for(const i of of('Q'))o.push('| '+[i.id,t(i.fm.title),i.fm.status+(i.fm.decided
 o.push('','## 4. 企画（G）','','| 番号 | 題 | ファイル |','| :--- | :--- | :--- |');for(const i of of('G'))o.push('| '+[i.id,t(i.fm.title),f(i)].join(' | ')+' |');
 o.push('','## 5. 要件（R）','','状態：案 '+cnt('R','案')+'，承認 '+cnt('R','承認')+'．hi4 の要件の番号は R-nn（「REQ-nn」と書いたら `ice_2026` の項目）．「案」は利用者の承認の前で，仕様と実装のもとにしない．要件がまだ無い現象は，1 節の「要件」が「–」．','','| 番号 | 題 | 状態 | もとの現象 | 前提 | 設計の案 | ファイル | 読む範囲 |','| :--- | :--- | :--- | :--- | :--- | :--- | :--- | ---: |');
 for(const i of of('R'))o.push('| '+[i.id,t(i.fm.title),i.fm.status+(i.fm.decided?'（'+i.fm.decided+'）':''),ids(D.list(i.fm.phenomena)),ids(D.list(i.fm.requires)),ids(D.list(i.fm.design)),f(i),sz(i)].join(' | ')+' |');
-o.push('','## 6. 仕様（S）','','状態：案 '+cnt('S','案')+'，承認 '+cnt('S','承認')+'．もとにするのは承認された要件だけ．「案」は利用者の承認の前で，実装のもとにしない．','','| 番号 | 題 | 状態 | もとの要件 | 前提 | ファイル | 読む範囲 |','| :--- | :--- | :--- | :--- | :--- | :--- | ---: |');
+o.push('','## 6. 仕様（S）','','状態：案 '+cnt('S','案')+'，承認 '+cnt('S','承認')+'．仕様を承認できるのは，もとの要件がすべて承認されているときだけ．「案」は利用者の承認の前で，実装のもとにしない．','','| 番号 | 題 | 状態 | もとの要件 | 前提 | ファイル | 読む範囲 |','| :--- | :--- | :--- | :--- | :--- | :--- | ---: |');
 for(const i of of('S'))o.push('| '+[i.id,t(i.fm.title),i.fm.status+(i.fm.decided?'（'+i.fm.decided+'）':''),ids(D.list(i.fm.reqs)),ids(D.list(i.fm.requires)),f(i),sz(i)].join(' | ')+' |');
 o.push('','## 7. そのほかのファイル','','| ファイル | 字数 |','| :--- | ---: |');
 const rd=p=>fs.readFileSync(path.join(D.root,p),'utf8');

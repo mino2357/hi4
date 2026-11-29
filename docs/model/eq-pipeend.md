@@ -62,7 +62,7 @@ u_b + \frac{2 a_b}{\gamma - 1} = u_i + \frac{2 a_i}{\gamma - 1}, \qquad a_b = \s
 - uses: p0_J p_b u_t rho_t u_b gam
 
 ```math
-\begin{cases} p_t = p_0 \ (u_b > 0), \quad p_t = p_b \ (u_b < 0) & u_t < a_t \\ u_t = a_t & \text{チョーク} \end{cases}
+\begin{cases} p_t = p_{0,J} \ (u_b > 0), \quad p_t = p_b \ (u_b < 0) & u_t < a_t \\ u_t = a_t & \text{チョーク} \end{cases}
 ```
 
 ### E-E08：管端の面の流束（エネルギーは，生成 enthalpy を含む絶対の比全 enthalpy で運ぶ．$h(T, Y)$ は熱物性の式（E-H01〜E-H07）と同じ関数．流出は端のセルの組成 $Y_i$ で，静的な状態 $(p_b,\ \rho_b)$ から温度を決める．流入は容器のよどみ状態）
