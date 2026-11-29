@@ -1,0 +1,60 @@
+<title>仕事で見た損失の分解</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 1 段組の読み物．図は幅いっぱい，図ごとに「何が見えるか」を 1 行で先に書く */
+:root{--bg:#f9f9f9;--surf:#ffffff;--fg:#191919;--mute:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--soft:#eef1f4;--accent:#1757ac;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--crit:#dc3c3d;
+  --body:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.8;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 56px}
+main{max-width:46rem;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.55rem;line-height:1.35;margin:0;text-wrap:balance}
+h2{font-size:1.15rem;line-height:1.5;margin:22px 0 0;padding-top:18px;border-top:1px solid var(--axis);text-wrap:balance}
+p,ul{margin:0}ul{padding-left:1.4em;display:flex;flex-direction:column;gap:4px}
+.lead,small,.note{color:var(--mute)}.note{font-size:.9rem}
+.fig{background:var(--surf);border:1px solid var(--grid);border-radius:6px;padding:12px 10px 8px;position:relative}
+.fig svg{display:block;width:100%;height:auto;font-family:var(--body)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.85rem;color:var(--mute);padding:0 6px 6px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.tip{position:absolute;pointer-events:none;background:var(--surf);border:1px solid var(--axis);border-radius:4px;padding:6px 9px;font-size:.8rem;line-height:1.5;
+  font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.tip b{font-weight:600}.tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.eq{overflow-x:auto;padding:4px 0}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:30rem;font-size:.88rem;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--grid)}th{background:var(--soft);font-weight:600}
+th:first-child,td:first-child{text-align:left}
+details summary{cursor:pointer;color:var(--accent)}
+.q{background:var(--soft);border-left:3px solid var(--accent);padding:14px 16px}
+mjx-container{color:var(--fg)}
+</style>
+<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']]},svg:{fontCache:'global'}};</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
+<main>
+<h1>仕事で見た損失の分解を，数値にするとどう見えるか</h1>
+<p class="lead">説明のための計算で，シミュレータの結果ではない．単一ゾーン，内径と行程 86 mm，圧縮比 10，3000 rpm，下死点で 150 kPa・350 K，量論，既燃ガスの割合 0.05，燃焼の期間 50°CA の Wiebe 関数，燃える割合 0.97，壁温 450 K，壁への熱は Woschni（1967）の式，比熱は温度の 1 次式（解離は入れていない）．閉じた区間は下死点から下死点まで．</p>
+<h2>1. 分け方</h2>
+<p>周期定常の解から，吸気弁が閉じた時点の筒内の状態を取り出し，排気弁が開くまでを，条件を 1 つずつ理想に戻して計算し直す．管と過給機は計算し直さない．\(\eta_k\) は，場合 \(k\) の図示の仕事を燃料の発熱量で割ったもの．</p>
+<div class="tw"><table><tr><th>場合</th><th>条件</th><th>前の場合との差</th></tr>
+<tr><td>1</td><td>実際</td><td>–</td></tr>
+<tr><td>2</td><td>1 を完全燃焼にする</td><td>未燃損失 \(\eta_2-\eta_1\)</td></tr>
+<tr><td>3</td><td>2 の壁への熱を 0 にする</td><td>冷却損失 \(\eta_3-\eta_2\)</td></tr>
+<tr><td>4</td><td>3 を上死点での瞬間の燃焼にする</td><td>時間損失 \(\eta_4-\eta_3\)</td></tr>
+<tr><td>5</td><td>4 の比熱比を一定（吸気弁が閉じた時点の値）にする</td><td>実在の気体の損失 \(\eta_5-\eta_4\)</td></tr></table></div>
+<div class="eq">\[\eta_5 = \eta_1 + \Delta\eta_{ub} + \Delta\eta_{cool} + \Delta\eta_{time} + \Delta\eta_{gas}\]</div>
+<p>この計算では，場合 5 は理論サイクルの効率 \(1-\varepsilon^{1-\gamma}\) に一致した（60.8 % と 60.8 %）．シミュレータでは，吸気弁が閉じる時期と排気弁が開く時期が下死点からずれる分だけ，場合 5 が理論サイクルの効率より小さくなる（その差を，弁の時期の分として示す）．</p>
+<h2>2. 燃焼を遅らせると，時間損失が増え，冷却損失が減る</h2>
+<div class="fig"><div class="legend"><span><i style="background:var(--s1);height:8px"></i>図示の効率（実際）</span><span><i style="background:var(--mute);height:8px"></i>未燃損失</span><span><i style="background:var(--s2);height:8px"></i>冷却損失</span><span><i style="background:var(--crit);height:8px"></i>時間損失</span><span><i style="background:var(--s4);height:8px"></i>実在の気体の損失</span></div><svg viewBox="0 0 720 400" role="img" aria-label="燃焼の始まりの角度と，損失の分解"><line x1="56" x2="704" y1="354" y2="354" stroke="var(--grid)"/><text x="48" y="358" text-anchor="end" font-size="12" fill="var(--mute)">0</text><line x1="56" x2="704" y1="302" y2="302" stroke="var(--grid)"/><text x="48" y="306" text-anchor="end" font-size="12" fill="var(--mute)">10</text><line x1="56" x2="704" y1="250" y2="250" stroke="var(--grid)"/><text x="48" y="254" text-anchor="end" font-size="12" fill="var(--mute)">20</text><line x1="56" x2="704" y1="198" y2="198" stroke="var(--grid)"/><text x="48" y="202" text-anchor="end" font-size="12" fill="var(--mute)">30</text><line x1="56" x2="704" y1="146" y2="146" stroke="var(--grid)"/><text x="48" y="150" text-anchor="end" font-size="12" fill="var(--mute)">40</text><line x1="56" x2="704" y1="94" y2="94" stroke="var(--grid)"/><text x="48" y="98" text-anchor="end" font-size="12" fill="var(--mute)">50</text><line x1="56" x2="704" y1="42" y2="42" stroke="var(--grid)"/><text x="48" y="46" text-anchor="end" font-size="12" fill="var(--mute)">60</text><text x="56" y="372" text-anchor="middle" font-size="12" fill="var(--mute)">-40</text><text x="185.6" y="372" text-anchor="middle" font-size="12" fill="var(--mute)">-30</text><text x="315.2" y="372" text-anchor="middle" font-size="12" fill="var(--mute)">-20</text><text x="444.8" y="372" text-anchor="middle" font-size="12" fill="var(--mute)">-10</text><text x="574.4" y="372" text-anchor="middle" font-size="12" fill="var(--mute)">0</text><text x="704" y="372" text-anchor="middle" font-size="12" fill="var(--mute)">10</text><path d="M56.0 163.6L88.4 157.5L120.8 152.0L153.2 146.9L185.6 142.6L218.0 138.9L250.4 135.9L282.8 133.8L315.2 132.4L347.6 131.9L380.0 132.2L412.4 133.3L444.8 135.1L477.2 137.6L509.6 140.8L542.0 144.5L574.4 148.7L606.8 153.3L639.2 158.3L671.6 163.6L704.0 169.1L704.0 354.0L671.6 354.0L639.2 354.0L606.8 354.0L574.4 354.0L542.0 354.0L509.6 354.0L477.2 354.0L444.8 354.0L412.4 354.0L380.0 354.0L347.6 354.0L315.2 354.0L282.8 354.0L250.4 354.0L218.0 354.0L185.6 354.0L153.2 354.0L120.8 354.0L88.4 354.0L56.0 354.0Z" fill="var(--s1)" opacity="0.75" stroke="var(--surf)" stroke-width="1"/><path d="M56.0 158.9L88.4 152.6L120.8 146.8L153.2 141.7L185.6 137.1L218.0 133.3L250.4 130.3L282.8 128.0L315.2 126.6L347.6 126.1L380.0 126.4L412.4 127.5L444.8 129.4L477.2 131.9L509.6 135.2L542.0 139.0L574.4 143.3L606.8 148.1L639.2 153.2L671.6 158.6L704.0 164.3L704.0 169.1L671.6 163.6L639.2 158.3L606.8 153.3L574.4 148.7L542.0 144.5L509.6 140.8L477.2 137.6L444.8 135.1L412.4 133.3L380.0 132.2L347.6 131.9L315.2 132.4L282.8 133.8L250.4 135.9L218.0 138.9L185.6 142.6L153.2 146.9L120.8 152.0L88.4 157.5L56.0 163.6Z" fill="var(--mute)" opacity="0.6" stroke="var(--surf)" stroke-width="1"/><path d="M56.0 124.8L88.4 120.3L120.8 116.4L153.2 113.1L185.6 110.4L218.0 108.4L250.4 107.2L282.8 106.7L315.2 106.9L347.6 107.9L380.0 109.7L412.4 112.1L444.8 115.3L477.2 119.0L509.6 123.3L542.0 128.0L574.4 133.2L606.8 138.7L639.2 144.5L671.6 150.6L704.0 156.8L704.0 164.3L671.6 158.6L639.2 153.2L606.8 148.1L574.4 143.3L542.0 139.0L509.6 135.2L477.2 131.9L444.8 129.4L412.4 127.5L380.0 126.4L347.6 126.1L315.2 126.6L282.8 128.0L250.4 130.3L218.0 133.3L185.6 137.1L153.2 141.7L120.8 146.8L88.4 152.6L56.0 158.9Z" fill="var(--s2)" opacity="0.6" stroke="var(--surf)" stroke-width="1"/><path d="M56.0 101.9L88.4 101.9L120.8 101.9L153.2 101.9L185.6 101.9L218.0 101.9L250.4 101.9L282.8 101.9L315.2 101.9L347.6 101.9L380.0 101.9L412.4 101.9L444.8 101.9L477.2 101.9L509.6 101.9L542.0 101.9L574.4 101.9L606.8 101.9L639.2 101.9L671.6 101.9L704.0 101.9L704.0 156.8L671.6 150.6L639.2 144.5L606.8 138.7L574.4 133.2L542.0 128.0L509.6 123.3L477.2 119.0L444.8 115.3L412.4 112.1L380.0 109.7L347.6 107.9L315.2 106.9L282.8 106.7L250.4 107.2L218.0 108.4L185.6 110.4L153.2 113.1L120.8 116.4L88.4 120.3L56.0 124.8Z" fill="var(--crit)" opacity="0.6" stroke="var(--surf)" stroke-width="1"/><path d="M56.0 37.7L88.4 37.7L120.8 37.7L153.2 37.7L185.6 37.7L218.0 37.7L250.4 37.7L282.8 37.7L315.2 37.7L347.6 37.7L380.0 37.7L412.4 37.7L444.8 37.7L477.2 37.7L509.6 37.7L542.0 37.7L574.4 37.7L606.8 37.7L639.2 37.7L671.6 37.7L704.0 37.7L704.0 101.9L671.6 101.9L639.2 101.9L606.8 101.9L574.4 101.9L542.0 101.9L509.6 101.9L477.2 101.9L444.8 101.9L412.4 101.9L380.0 101.9L347.6 101.9L315.2 101.9L282.8 101.9L250.4 101.9L218.0 101.9L185.6 101.9L153.2 101.9L120.8 101.9L88.4 101.9L56.0 101.9Z" fill="var(--s4)" opacity="0.6" stroke="var(--surf)" stroke-width="1"/><line x1="56" x2="704" y1="37.69754731693149" y2="37.69754731693149" stroke="var(--fg)" stroke-width="1.5" stroke-dasharray="5 4"/><text x="700" y="31.69754731693149" text-anchor="end" font-size="12" fill="var(--fg)">理論サイクルの効率 60.8 %</text><line x1="56" x2="704" y1="354" y2="354" stroke="var(--axis)"/><text x="380" y="394" text-anchor="middle" font-size="13" fill="var(--fg)">燃焼の始まり [°CA．上死点後]</text><text x="14" y="185" text-anchor="middle" font-size="13" fill="var(--fg)" transform="rotate(-90 14 185)">燃料の発熱量に対する割合 [%]</text></svg></div>
+<div class="tw"><table><tr><th>燃焼の始まり [°CA]</th><th>図示の効率</th><th>未燃</th><th>冷却</th><th>時間</th><th>実在の気体</th><th>理論</th><th>壁への熱（熱勘定）</th></tr><tr><td>-30</td><td>40.7</td><td>1.0</td><td>5.1</td><td>1.6</td><td>12.3</td><td>60.8</td><td>15.7</td></tr><tr><td>-20</td><td>42.6</td><td>1.1</td><td>3.8</td><td>1.0</td><td>12.3</td><td>60.8</td><td>12.7</td></tr><tr><td>-10</td><td>42.1</td><td>1.1</td><td>2.7</td><td>2.6</td><td>12.3</td><td>60.8</td><td>10.4</td></tr><tr><td>0</td><td>39.5</td><td>1.0</td><td>1.9</td><td>6.0</td><td>12.3</td><td>60.8</td><td>9.0</td></tr><tr><td>10</td><td>35.6</td><td>0.9</td><td>1.4</td><td>10.6</td><td>12.3</td><td>60.8</td><td>8.0</td></tr></table></div>
+<p class="note">単位は %（燃料の発熱量に対する割合）．右端は，実際の場合に壁へ出た熱で，熱勘定の値．</p>
+<h2>3. 読み取れること</h2>
+<ul>
+<li>冷却損失（仕事で見た値）は，壁へ出た熱より小さい．燃焼の始まりが上死点前 20°CA のとき，壁へ出た熱は 12.7 % で，失った仕事は 3.8 %．残りは，壁が断熱でも排気の熱になる分．</li>
+<li>燃焼の始まりを上死点前 20°CA から上死点後 10°CA へ遅らせると，時間損失は 1.0 % から 10.6 % に増える．ノックで点火時期を遅らせたときの損失が，この項に出る．</li>
+<li>値は，理想に戻す順序に依る．順序は上の表のとおりに固定する．</li>
+</ul>
+</main>
