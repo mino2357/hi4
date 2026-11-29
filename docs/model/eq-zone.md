@@ -53,13 +53,21 @@ source: D-11 D-23 R-12
 \frac{d(m_u Y_{k,u})}{dt} = \sum_v \dot m_v Y_{k,v} + \delta_{k,\text{燃料}}\,\dot m_{ev} - \dot m_b\,Y_{k,u}
 ```
 
-### E-Z06：既燃部の成分（移ってきた質量の燃料の蒸気と空気は，そのまま既燃ガスの燃料由来と空気由来になる．当量比が 1 でなくても，生成物は拘束した平衡と反応速度で決まる．CO は既燃部の平衡の値 $Y_{\mathrm{CO},e}$（E-R01）で入り，NO は未燃部の値のまま入る）
+### E-Z06：既燃部の成分（移ってきた質量の燃料の蒸気と空気は，既燃ガスの燃料由来と空気由来になる．ただし，既燃ガスの元素の量が $b_{\mathrm{O}} \ge b_{\mathrm{C}}$ を満たす分まで（10 種の平衡に固体の炭素と炭化水素が無いので，これを外れると平衡が解けない）．余った燃料の蒸気は，燃料の蒸気のまま既燃部に入る．CO は既燃部の平衡の値 $Y_{\mathrm{CO},e}$（E-R09）で入り，NO は未燃部の値のまま入る．混ぜてできる気体も $b_{\mathrm{O}} \ge b_{\mathrm{C}}$ を保つ（どちらの気体も満たし，元素の量は足し算なので）．当量比で $\phi \lt 2 + y/2$ のあたりまでは全部が既燃ガスになる）
 - defines: mY_b
-- uses: mdot_b mY_u m_u c_eq omega_k V_b Fend
+- uses: mdot_b mY_u m_u y_c c_eq_b omega_kb V_b Fend
 - kind: 釣り合い
 
 ```math
-\frac{d(m_b Y_{k,b})}{dt} = \dot m_b\,\hat Y_k + V_b\,\dot\omega_k + \sum_v \dot m_v Y_{k,v}\big\rvert_{\text{既燃部だけのとき}}, \qquad \hat Y_f = \hat Y_a = 0, \quad \hat Y_{bf} = Y_{bf,u} + Y_{f,u}, \quad \hat Y_{ba} = Y_{ba,u} + Y_{a,u}, \quad \hat Y_{\mathrm{CO}} = Y_{\mathrm{CO},e}, \quad \hat Y_{\mathrm{NO}} = Y_{\mathrm{NO},u}
+\frac{d(m_b Y_{k,b})}{dt} = \dot m_b\,\hat Y_k + V_b\,\dot\omega_{k,b} + \sum_v \dot m_v Y_{k,v}\big\rvert_{\text{既燃部だけのとき}}, \qquad \hat Y_{bf} = Y_{bf,u} + y_c, \quad \hat Y_f = Y_{f,u} - y_c, \quad \hat Y_a = 0, \quad \hat Y_{ba} = Y_{ba,u} + Y_{a,u}, \quad \hat Y_{\mathrm{CO}} = Y_{\mathrm{CO},e}, \quad \hat Y_{\mathrm{NO}} = Y_{\mathrm{NO},u}
+```
+
+### E-Z14：既燃ガスになる燃料の蒸気（$b_{\mathrm{O}}$，$b_{\mathrm{C}}$ は，移ってきた質量のうち燃料の蒸気を除いた部分に $y$ を足したときの，酸素と炭素の原子の量）
+- defines: y_c
+- uses: mY_u m_u
+
+```math
+y_c = \max\Big\{\, y \in [0,\ Y_{f,u}] \ :\ b_{\mathrm{O}}(y) \ge b_{\mathrm{C}}(y) \,\Big\}
 ```
 
 ### E-Z07：体積の和（共通の圧力を定める）

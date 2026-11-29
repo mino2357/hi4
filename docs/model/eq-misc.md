@@ -21,10 +21,10 @@ source: R-30
 A_{rv} = \begin{cases} A_{rv,max} & \text{開いている} \\ 0 & \text{閉じている} \end{cases}
 ```
 
-### E-TH03：再循環弁の流量（コンプレッサの出口側から入口側へ）
+### E-TH03：再循環弁の流量（コンプレッサの出口側から入口側へ．逆向きは入口側から．$\Psi$ はいつも $r \le 1$ で使う）
 - defines: mdot_rv
-- uses: A_rv p2 p01 T01 h02 Psi
+- uses: A_rv p2 T2 p01 T01 Psi
 
 ```math
-\dot m_{rv} = A_{rv}\,\frac{p_2}{\sqrt{R T_2}}\,\Psi\!\left(\frac{p_{01}}{p_2}\right)
+\dot m_{rv} = \begin{cases} A_{rv}\,\dfrac{p_2}{\sqrt{R T_2}}\,\Psi\!\left(\dfrac{p_{01}}{p_2}\right) & p_2 \ge p_{01} \\[2ex] -A_{rv}\,\dfrac{p_{01}}{\sqrt{R T_{01}}}\,\Psi\!\left(\dfrac{p_2}{p_{01}}\right) & p_2 \lt p_{01} \end{cases}
 ```

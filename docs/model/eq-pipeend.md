@@ -34,10 +34,10 @@ u_b + \frac{2 a_b}{\gamma - 1} = u_i + \frac{2 a_i}{\gamma - 1}, \qquad a_b = \s
 
 ### E-E04：喉までの等エントロピー
 - defines: rho_t
-- uses: p_t p_b rho_b p0 rho0 gam u_b
+- uses: p_t p_b rho_b p0_J rho0 gam u_b
 
 ```math
-\frac{p_t}{\rho_t^{\gamma}} = \begin{cases} p_b/\rho_b^{\gamma} & u_b > 0 \\ p_0/\rho_0^{\gamma} & u_b < 0 \end{cases}
+\frac{p_t}{\rho_t^{\gamma}} = \begin{cases} p_b/\rho_b^{\gamma} & u_b > 0 \\ p_{0,J}/\rho_0^{\gamma} & u_b < 0 \end{cases}
 ```
 
 ### E-E05：喉のエネルギー
@@ -71,5 +71,5 @@ u_b + \frac{2 a_b}{\gamma - 1} = u_i + \frac{2 a_i}{\gamma - 1}, \qquad a_b = \s
 - kind: 釣り合い
 
 ```math
-\hat F_{end} = \Big(\rho_b u_b,\ \ \rho_b u_b^2 + p_b,\ \ \rho_b u_b\,H_b,\ \ \rho_b u_b\,Y_k^{\text{風上}}\Big), \qquad H_b = \begin{cases} h(T_b,\ Y_i) + \dfrac{u_b^2}{2}, \quad T_b = \dfrac{p_b}{\rho_b\,R(Y_i)} & u_b > 0 \\[2ex] H_0 & u_b \le 0 \end{cases}
+\hat F_{end} = \Big(\rho_b u_b,\ \ \rho_b u_b^2 + p_b,\ \ \rho_b u_b\,H_b,\ \ \rho_b u_b\,Y_k^{\text{風上}}\Big), \qquad H_b = \begin{cases} h(T_b,\ Y_i) + \dfrac{u_b^2}{2}, \quad T_b = \dfrac{p_b}{\rho_b\,R(Y_i)} & u_b > 0 \\[2ex] H_J & u_b \le 0 \end{cases}
 ```

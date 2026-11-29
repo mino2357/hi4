@@ -46,7 +46,8 @@ function markdown(out,check){const {files,reqs}=M.readAll(),A=M.analyze(files,re
   '式ごとに：**定める量**（この式が値を決める量），**使う量**（← の後は，その量を定める式），**上流**（この式が使う量を定める式），**下流**（この式が定める量を使う式）．判定は A 丸めの上界，B 収束の次数，C 名前を付けた設定，– 数で判定しない．','','## 目次','');
  for(let c=0;c<CL.length;c++){const ns=nodes.filter(n=>CMAP[n]===c&&A.eqs.some(e=>e.node===n));if(!ns.length)continue;
   o.push('- **'+CL[c]+'**：'+ns.map(n=>n+'（'+A.eqs.filter(e=>e.node===n).map(e=>lk(e.id)).join(' ')+'）').join('，'))}
- o.push('- [量の一覧](#量の一覧)','');
+ o.push('- [仮定と切替](#仮定と切替)','- [量の一覧](#量の一覧)','');
+ {const t=(files['assumptions.md']||'').split('\n').filter(l=>/^\|/.test(l));o.push('## 仮定と切替','','「決定」は全体で 1 つの値．「切替」は設定で選ぶ別の形（式の見出しの「切替」）．「新しい式の無い値」は，その値のときに新しい式を足さず，既にある式で表すもの．','',...t,'')}
  for(let c=0;c<CL.length;c++){const ns=nodes.filter(n=>CMAP[n]===c&&A.eqs.some(e=>e.node===n));if(!ns.length)continue;o.push('## '+CL[c],'');
   for(const n of ns){const es=A.eqs.filter(e=>e.node===n),f=D.F[es[0].file];o.push('### '+n,'');
    const head=files[es[0].file].replace(/^---\n[\s\S]*?\n---\n/,'').split(/^### /m)[0].replace(/^# .*$/m,'').trim();if(head)o.push(head,'');

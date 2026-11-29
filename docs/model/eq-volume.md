@@ -27,13 +27,13 @@ $j$ は，つながっている管端の面．$c$ は，つながっている部
 \frac{d(m e)}{dt} = \sum_j \dot m_j H_j + \sum_c \dot H_c + \dot Q_{w,V}
 ```
 
-### E-V03：成分
+### E-V03：成分（CO と NO は容積の中でも反応で変わる）
 - defines: mY_V
-- uses: Fend mdot_c mdot_t mdot_wg mdot_rv Y_V
+- uses: Fend mdot_c mdot_t mdot_wg mdot_rv Y_V omega_kV V_V
 - kind: 釣り合い
 
 ```math
-\frac{d(m Y_k)}{dt} = \sum_j \dot m_j Y_{k,j} + \sum_c \dot m_c\,Y_k^{\text{上流}}
+\frac{d(m Y_k)}{dt} = \sum_j \dot m_j Y_{k,j} + \sum_c \dot m_c\,Y_k^{\text{上流}} + V\,\dot\omega_{k,V}
 ```
 
 ### E-V04：比内部エネルギー
