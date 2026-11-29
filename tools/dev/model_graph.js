@@ -32,5 +32,40 @@ const CMAP={'インタークーラ':0,'スロットルと再循環弁':0,'EGR':0
 const PAGE=fs.readFileSync(path.join(__dirname,'model_graph.tpl.html'),'utf8');
 function write(out){const D=build(),json=JSON.stringify(D).replace(/</g,'\\u003c');
  fs.writeFileSync(out,PAGE.replace('/*DATA*/null',()=>json));console.log(out+' を書いた（式 '+D.count.e+' 本，量 '+D.count.q+' 個，'+Math.round(fs.statSync(out).size/1024)+' KB）')}
-if(require.main===module){const out=process.argv[2];if(!out){console.log('使い方： node tools/dev/model_graph.js 出力.html');process.exit(1)}write(out)}
+if(require.main===module&&process.argv[2]!=='--md'){const out=process.argv[2];if(!out){console.log('使い方： node tools/dev/model_graph.js 出力.html');process.exit(1)}write(out)}
 module.exports={build,write};
+/* Markdown の 1 ファイル：node tools/dev/model_graph.js --md 出力.md
+   流れの分類 → 部品 → 式の順．式ごとに，数式，定める量と使う量，上流と下流の式へのリンク，確かめること，もとの要求．最後に量の一覧 */
+function markdown(out,check){const {files,reqs}=M.readAll(),A=M.analyze(files,reqs),D=build(),o=[];
+ const defs={},uses={};for(const e of A.eqs){for(const q of e.defines)(defs[q]=defs[q]||[]).push(e.id);for(const q of e.uses)(uses[q]=uses[q]||[]).push(e.id)}
+ const lk=id=>'[`'+id+'`](#'+id+')',qq=q=>A.qs[q]?A.qs[q].tex:q,R={};for(const r in D.R)R[r]=D.R[r];
+ const math=e=>{const blk=files[e.file].split(/^### /m).find(b=>b.startsWith(e.id+'：'))||'',m=/```math\n([\s\S]*?)\n```/.exec(blk);return m?m[1]:''};
+ const nodes=(files['tree.md']||'').split('\n').map(l=>/^\s*- (.+)$/.exec(l)).filter(Boolean).map(m=>m[1].trim());
+ o.push('# hi4 の式の地図','','`docs/model/` から `npm run graph -- --md 出力.md` で作った 1 ファイル（手で書き換えない）．式の正本は `docs/model/eq-*.md`．',
+  '','量 '+Object.keys(A.qs).length+' 個，式 '+A.eqs.length+' 本，確かめること '+A.ks.length+' 行．','',
+  '式ごとに：**定める量**（この式が値を決める量），**使う量**（← の後は，その量を定める式），**上流**（この式が使う量を定める式），**下流**（この式が定める量を使う式）．判定は A 丸めの上界，B 収束の次数，C 名前を付けた設定，– 数で判定しない．','','## 目次','');
+ for(let c=0;c<CL.length;c++){const ns=nodes.filter(n=>CMAP[n]===c&&A.eqs.some(e=>e.node===n));if(!ns.length)continue;
+  o.push('- **'+CL[c]+'**：'+ns.map(n=>n+'（'+A.eqs.filter(e=>e.node===n).map(e=>lk(e.id)).join(' ')+'）').join('，'))}
+ o.push('- [量の一覧](#量の一覧)','');
+ for(let c=0;c<CL.length;c++){const ns=nodes.filter(n=>CMAP[n]===c&&A.eqs.some(e=>e.node===n));if(!ns.length)continue;o.push('## '+CL[c],'');
+  for(const n of ns){const es=A.eqs.filter(e=>e.node===n),f=D.F[es[0].file];o.push('### '+n,'');
+   const head=files[es[0].file].replace(/^---\n[\s\S]*?\n---\n/,'').split(/^### /m)[0].replace(/^# .*$/m,'').trim();if(head)o.push(head,'');
+   for(const e of es){const up=new Map(),dn=new Map();
+    for(const q of e.uses)for(const s of (defs[q]||[]))if(s!==e.id){if(!up.has(s))up.set(s,[]);up.get(s).push(q)}
+    for(const q of e.defines)for(const s of (uses[q]||[]))if(s!==e.id){if(!dn.has(s))dn.set(s,[]);dn.get(s).push(q)}
+    o.push('<a id="'+e.id+'"></a>','','#### '+e.id+'：'+e.title,'');
+    const tags=[e.variant&&('切替：'+e.variant),e.kind&&('**'+e.kind+'**（保存の検査の対象）'),e.assumes&&('前提：'+e.assumes)].filter(Boolean);if(tags.length)o.push(tags.join('　'),'');
+    o.push('```math',math(e),'```','');
+    o.push('- 定める量：'+e.defines.map(q=>qq(q)+' '+(A.qs[q]?A.qs[q].mean+'［'+A.qs[q].unit+'］':'')).join('，'));
+    if(e.uses.length)o.push('- 使う量：'+e.uses.map(q=>qq(q)+((defs[q]||[]).filter(s=>s!==e.id).length?' ← '+(defs[q]||[]).filter(s=>s!==e.id).map(lk).join(' '):'（'+(A.qs[q]?A.qs[q].kind:'')+'）')).join('，'));
+    o.push('- 上流：'+([...up.keys()].map(lk).join(' ')||'無い（設定と入力だけ）'));
+    o.push('- 下流：'+([...dn.keys()].map(lk).join(' ')||'無い（出力）'));
+    const ks=A.ks.filter(k=>k.target.includes(e.id));o.push('- 確かめること：'+(ks.length?ks.map(k=>k.id+'（'+k.type+'，判定 '+k.tol+'）').join('，'):'式との一致（自動）'));
+    const rs=D.E.find(x=>x.id===e.id).r;if(rs.length)o.push('- もとの要求：'+rs.map(r=>r+' '+(R[r]?R[r].t.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>'):'')).join('，'));
+    o.push('','[目次へ](#目次)','')}}}
+ o.push('## 量の一覧','','| 番号 | 記号 | 意味 | 単位 | 種類 | 定める式 | 使う式 |','| :--- | :--- | :--- | :--- | :--- | :--- | :--- |');
+ for(const q of Object.values(A.qs))o.push('| `'+q.id+'` | '+q.tex+' | '+q.mean+' | '+q.unit+' | '+q.kind+' | '+((defs[q.id]||[]).map(lk).join(' ')||'–')+' | '+((uses[q.id]||[]).map(lk).join(' ')||'–')+' |');
+ const txt=o.join('\n')+'\n';if(check){if(!fs.existsSync(out)||fs.readFileSync(out,'utf8')!==txt){console.log('[式の地図] '+path.relative(root,out)+' が古い（npm run graph -- --md で作り直す）');process.exit(1)}return}
+ fs.writeFileSync(out,txt);console.log(out+' を書いた（'+Math.round(fs.statSync(out).size/1024)+' KB）')}
+if(require.main===module&&process.argv[2]==='--md'){const a=process.argv.slice(3),ck=a.includes('--check'),f=a.filter(x=>x!=='--check')[0];markdown(f||path.join(root,'docs/model/MAP.md'),ck)}
+module.exports.markdown=markdown;
