@@ -31,9 +31,9 @@ const bytes=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
 const out=document.getElementById('out'),go=document.getElementById('go');
 go.addEventListener('click',async()=>{go.disabled=true;out.textContent='測っています…';await new Promise(r=>setTimeout(r,50));
  try{const {instance}=await WebAssembly.instantiate(bytes,{});const f=instance.exports.hi4_bench_pipe;f(750,200);
-  const runs=[];for(let k=0;k<2;k++){const t0=performance.now();const t=f(750,10000);const s=(performance.now()-t0)/1000;runs.push(s);out.textContent='測っています…（'+(k+1)+' / 2 回）';await new Promise(r=>setTimeout(r,30))}
+  const runs=[];let simt=0;for(let k=0;k<2;k++){const t0=performance.now();const t=f(750,10000);simt=t;const s=(performance.now()-t0)/1000;runs.push(s);out.textContent='測っています…（'+(k+1)+' / 2 回）';await new Promise(r=>setTimeout(r,30))}
   const s=Math.min(...runs);
-  out.textContent='wasm (browser): cells=750 steps=10000 time='+s.toFixed(3)+'s ns_per_cell_stage='+(s*1e9/(750*10000*3)).toFixed(1)+'\\nruns='+runs.map(x=>x.toFixed(3)).join(',')+'\\nUA='+navigator.userAgent+'\\ncores='+(navigator.hardwareConcurrency||'?')}
+  out.textContent='wasm (browser): cells=750 steps=10000 time='+s.toFixed(3)+'s ns_per_cell_stage='+(s*1e9/(750*10000*3)).toFixed(1)+' sim_t='+simt.toExponential(6)+'s（ネイティブ 1.232994e-1，Node 1.231656e-1 なら正しく計算した）\\nruns='+runs.map(x=>x.toFixed(3)).join(',')+'\\nUA='+navigator.userAgent+'\\ncores='+(navigator.hardwareConcurrency||'?')}
  catch(e){out.textContent='測れなかった：'+e}
  go.disabled=false});
 </script>

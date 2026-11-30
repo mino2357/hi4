@@ -186,7 +186,7 @@
 | :--- | ---: |
 | `CLAUDE.md` | 5882 |
 | `README.md` | 372 |
-| `tools/dev/bench_page.js` | 3115 |
+| `tools/dev/bench_page.js` | 3212 |
 | `tools/dev/bench_wasm.js` | 821 |
 | `tools/dev/decide.js` | 2430 |
 | `tools/dev/docs.js` | 6865 |
@@ -211,7 +211,7 @@
 | `docs/changes/2026-11-29-handover.md` | 3660 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
-| `docs/changes/2026-11-29-impl-stage1a.md` | 7822 |
+| `docs/changes/2026-11-29-impl-stage1a.md` | 8045 |
 | `docs/changes/2026-11-29-knock.md` | 669 |
 | `docs/changes/2026-11-29-loss-breakdown.md` | 812 |
 | `docs/changes/2026-11-29-optimize-deferred.md` | 455 |
