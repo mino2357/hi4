@@ -157,7 +157,7 @@ pub fn bench_engine(ncyl: usize, n: usize, real: bool) -> hi4_core::System {
         pipes.push((c, vec![Prim { rho, u: 0.0, p, y: Y_AIR }; n]));
         links.push([Link::Fixed(atm), Link::Cylinder { index: k, intake: true }]);
         links.push([Link::Cylinder { index: k, intake: false }, Link::Fixed(atm)]);
-        let cfg = CylinderConfig { name: format!("気筒 {k}"), geom, offset: k as f64 * PI, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028) };
+        let cfg = CylinderConfig { name: format!("気筒 {k}"), geom, offset: k as f64 * PI, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028), combustion: None, wall: None };
         // 初めの状態：下死点の 1 気圧，300 K からの等エントロピーの圧縮の値（気筒の位相に合わせる．上死点の近くで冷えすぎないように）
         let r = geom.volume(PI) / geom.volume(PI - k as f64 * PI);
         cyls.push((cfg, CylinderInit { p: p * r.powf(1.35), t: t * r.powf(0.35), y: Y_AIR, burned: None }));

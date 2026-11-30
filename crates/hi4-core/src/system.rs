@@ -86,9 +86,10 @@ pub struct SystemParts {
     /// 管ごとの左と右のつなぎ先
     pub links: Vec<[Link; 2]>,
     pub engine: Option<Engine>,
-    /// 管が無いときの気体（管があれば最初の管の気体を使う）
+    /// 管が無いときの気体と反応の有無（管があれば最初の管の設定を使う）
     pub gas: Option<Gas>,
     pub real: Option<RealGas>,
+    pub reactions: bool,
 }
 
 /// 系の誤り（リリースの作成でも返す）．
@@ -177,7 +178,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p } = parts;
         if pipes.len() != links.len() || (pipes.is_empty() && cylinders.is_empty()) {
             return Err(SystemError::Config("管とつなぎ先の数が合わない"));
         }
@@ -188,7 +189,10 @@ impl System {
             Some(p) => (p.0.gas, p.0.real.clone()),
             None => (gas_p.unwrap_or_else(Gas::air), real_p),
         };
-        let reactions = pipes.first().map(|p| p.0.reactions).unwrap_or(false) && real.is_some();
+        let reactions = pipes.first().map(|p| p.0.reactions).unwrap_or(reactions_p) && real.is_some();
+        if cylinders.iter().any(|(c, _)| c.combustion.is_some()) && real.is_none() {
+            return Err(SystemError::Config("燃焼には 6 成分の気体が要る"));
+        }
         if pipes.iter().any(|(c, _)| c.double_flux) {
             return Err(SystemError::Config("系では double-flux の管を使えない（管と容積の境でエネルギーが保存しない．Q-10 で採らない比べの選択）"));
         }
@@ -231,6 +235,7 @@ impl System {
             let mut c = Cylinder::new(cfg, &init, th, &gas, &real).map_err(|_| SystemError::Cylinder { name: name.clone(), time: 0.0 })?;
             c.state(th, engine.map(|e| e.omega()).unwrap_or(0.0), &gas, &real).map_err(|_| SystemError::Cylinder { name, time: 0.0 })?;
             c.acc.u_start = c.q[UU];
+            c.wref = (c.st.p, c.st.v, c.st.t_u);
             c.acc.cycle = (th / CYCLE).floor() as i64;
             cyls.push(c);
         }
@@ -525,6 +530,9 @@ impl System {
             c.acc = c.acc0;
             c.last = c.last0;
             c.work_sum = c.work_sum0;
+            c.heat_sum = c.heat_sum0;
+            c.burn = c.burn0;
+            c.made = [0.0; 2];
         }
         self.qwall = self.qwall0;
         self.produced = self.produced0;
@@ -555,6 +563,9 @@ impl System {
             c.acc0 = c.acc;
             c.last0 = c.last;
             c.work_sum0 = c.work_sum;
+            c.heat_sum0 = c.heat_sum;
+            c.burn0 = c.burn;
+            c.made = [0.0; 2];
         }
         let mut dt = dt_max;
         if let Some(en) = self.engine {
@@ -569,6 +580,16 @@ impl System {
         }
         let theta_start = self.theta();
         let omega = self.engine.map(|e| e.omega()).unwrap_or(0.0);
+        // 燃焼の出来事（点火，燃焼の始まり，終わり．S-09）はステップの初めのクランク角で見る
+        for i in 0..self.cyls.len() {
+            let th = theta_start - self.cyls[i].cfg.offset;
+            if self.cyls[i].events(th, omega, &self.real).is_err() {
+                let name = self.cyls[i].cfg.name.clone();
+                return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
+            }
+            let c = &mut self.cyls[i];
+            c.q0 = c.q;
+        }
         // SSP-RK3 の段の時刻（t，t + Δt，t + Δt/2）
         const STAGE_T: [f64; 3] = [0.0, 1.0, 0.5];
         for (s, &(a, b, wgt)) in crate::pipe::SSP_RK3.iter().enumerate() {
@@ -582,11 +603,26 @@ impl System {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
-            for c in self.cyls.iter_mut() {
+            let th_s = theta_start + omega * STAGE_T[s] * dt;
+            let en = self.engine;
+            for i in 0..self.cyls.len() {
+                let c = &mut self.cyls[i];
                 c.k = [0.0; NQC];
                 c.k[UU] = -c.st.p * c.st.dvdt; // E-Z03，E-Z04 の和の仕事の項
                 c.acc.work += wgt * dt * c.st.p * c.st.dvdt;
                 c.work_sum += wgt * dt * c.st.p * c.st.dvdt;
+                let th = th_s - c.cfg.offset;
+                let closed = match en {
+                    Some(e) => {
+                        let (iv, ev) = (&c.cfg.intake, &c.cfg.exhaust);
+                        iv.lift(th, iv.phase.value(e.rpm, e.load)) == 0.0 && ev.lift(th, ev.phase.value(e.rpm, e.load)) == 0.0
+                    }
+                    None => true,
+                };
+                if c.sources(th, omega, wgt, dt, &self.real, closed).is_err() {
+                    let name = c.cfg.name.clone();
+                    return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
+                }
             }
             // 合流部を解き，枝の管端の解を管に渡す（S-06）
             for jn in 0..self.juncs.len() {
@@ -656,12 +692,35 @@ impl System {
             let name = self.cyls[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
         }
-        // 反応の段（S-04 の手順 4．容積は E-R11，E-R12）
+        // 反応の段（S-04 の手順 4．容積は E-R11，E-R12．気筒の既燃部は E-R10．S-09 の手順 5）
         if self.reactions {
             if let Err(i) = self.react_volumes(dt) {
                 let name = self.vols[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
+            if let Some(rg) = self.real.clone() {
+                let mut made = [0.0; 2];
+                for i in 0..self.cyls.len() {
+                    match self.cyls[i].react(dt, &rg) {
+                        Ok(d) => {
+                            made[0] += d[0];
+                            made[1] += d[1];
+                        }
+                        Err(_) => {
+                            let name = self.cyls[i].cfg.name.clone();
+                            return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
+                        }
+                    }
+                }
+                self.produced[0] += made[0];
+                self.produced[1] += made[1];
+            }
+        }
+        // 燃焼で移った CO（Ŷ の分）
+        for c in self.cyls.iter_mut() {
+            self.produced[0] += c.made[0];
+            self.produced[1] += c.made[1];
+            c.made = [0.0; 2];
         }
         // 失敗しうる部分を全部の管で済ませてから，時刻を進める（途中で止めても，どの管も時刻が進んでいない）
         for i in 0..self.pipes.len() {
@@ -689,14 +748,33 @@ impl System {
                 let mu = c.q[MU];
                 c.acc.m_ivc = c.q[MU] + c.q[MB];
                 c.acc.xb_ivc = (c.q[YU + 2] + c.q[YU + 3]) / mu; // E-Z13
+                c.wref = (c.st.p, c.st.v, c.st.t_u); // Woschni の基準（E-Y01）
             }
             let cyc = (b / CYCLE).floor() as i64;
             if cyc != c.acc.cycle {
                 let u = c.q[UU];
                 let du = u - c.acc.u_start;
-                let rec = CycleRecord { cycle: c.acc.cycle as u64, du, work: c.acc.work, h_valves: c.acc.hv, q_wall: 0.0, residual: du - (-c.acc.work + c.acc.hv), m_ivc: c.acc.m_ivc, xb_ivc: c.acc.xb_ivc, m_intake: c.acc.m_intake };
+                let a = c.acc;
+                let rec = CycleRecord {
+                    cycle: a.cycle as u64,
+                    du,
+                    work: a.work,
+                    h_valves: a.hv,
+                    q_wall: a.q_wall,
+                    residual: du - (-a.work + a.hv - a.q_wall),
+                    m_ivc: a.m_ivc,
+                    xb_ivc: a.xb_ivc,
+                    m_intake: a.m_intake,
+                    eta_b: a.eta_b,
+                    theta_s: a.theta_s,
+                    theta_e: a.theta_e,
+                    s_l: a.s_l,
+                    misfire: a.misfire,
+                    p_max: a.p_max,
+                };
                 c.last = Some(rec);
-                c.acc = crate::cylinder::Acc { u_start: u, cycle: cyc, ..Default::default() };
+                // 吸気弁が閉じた時点の量は，次のサイクルの点火（失火の判定）にも使うので残す
+                c.acc = crate::cylinder::Acc { u_start: u, cycle: cyc, xb_ivc: a.xb_ivc, m_ivc: a.m_ivc, ..Default::default() };
             }
         }
         let _ = YB;
