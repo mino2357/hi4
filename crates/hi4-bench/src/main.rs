@@ -40,15 +40,16 @@ fn main() {
     }
     // 段階 2a：管 4 本（各 200 セル）と容積 2 つ（S-05 の測ること 1）
     if a.get(3).is_none() {
-        for r in [false, true] {
+        for code in [0u32, 1, 10, 11] {
+            let r = code;
             let n2 = 200;
             let st = steps / 5;
-            let _ = hi4_wasm::hi4_bench_system(n2 as u32, 20, r as u32);
+            let _ = hi4_wasm::hi4_bench_system(n2 as u32, 20, r);
             let t0 = Instant::now();
-            let t = hi4_wasm::hi4_bench_system(n2 as u32, st, r as u32);
+            let t = hi4_wasm::hi4_bench_system(n2 as u32, st, r);
             let s = t0.elapsed().as_secs_f64();
             let ns = s * 1e9 / (4.0 * n2 as f64 * st as f64 * 3.0);
-            println!("native 系（管 4 本 × {n2} セル，容積 2 つ，既燃ガス 1150 K，反応 {r}）: steps={st} time={s:.3}s sim_t={t:.6e}s ns_per_pipe_cell_stage={ns:.1}");
+            println!("native 系（管 4 本 × {n2} セル，容積 0 は {}，既燃ガス 1150 K，反応 {}）: steps={st} time={s:.3}s sim_t={t:.6e}s ns_per_pipe_cell_stage={ns:.1}", if r >= 10 { "合流部" } else { "容積" }, !r.is_multiple_of(10));
         }
     }
 }

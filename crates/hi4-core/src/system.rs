@@ -8,6 +8,7 @@ use crate::end::EndConfig;
 use crate::flux::Prim;
 use crate::gas::Gas;
 use crate::pipe::{Error, Pipe, PipeConfig};
+use crate::junction::{Branch, Junction, JunctionConfig, JunctionStats};
 use crate::thermo::{RealGas, Warm};
 use crate::NY;
 
@@ -48,6 +49,8 @@ pub enum Link {
     Fixed(EndConfig),
     /// 容積（番号）と開口の比 $\psi$
     Volume { index: usize, psi: f64 },
+    /// 向きを扱う合流部（番号）と，合流部から管へ向かう向き $\varphi$ [rad]（S-06．開口の比は 1）
+    Junction { index: usize, phi: f64 },
 }
 
 /// 系の誤り（リリースの作成でも返す）．
@@ -59,6 +62,8 @@ pub enum SystemError {
     Volume { name: String, time: f64 },
     /// K-52：つながる管の端のセルの体積の和より小さい容積
     VolumeTooSmall { name: String, min: f64 },
+    /// 合流部が解けない（S-06 の手順 3 の 5）
+    Junction { name: String, error: Error, time: f64 },
     /// 設定が正しくない
     Config(&'static str),
 }
@@ -100,6 +105,7 @@ pub struct System {
     pipes: Vec<Pipe>,
     links: Vec<[Link; 2]>,
     vols: Vec<Volume>,
+    juncs: Vec<Junction>,
     gas: Gas,
     real: Option<RealGas>,
     reactions: bool,
@@ -115,6 +121,11 @@ pub struct System {
 impl System {
     /// 管（設定と初めの状態），容積（設定と初めの状態），管ごとの左と右のつなぎ先から作る．
     pub fn new(pipes: Vec<(PipeConfig, Vec<Prim>)>, volumes: Vec<(VolumeConfig, VolumeInit)>, links: Vec<[Link; 2]>) -> Result<Self, SystemError> {
+        Self::with_junctions(pipes, volumes, vec![], links)
+    }
+
+    /// 合流部（S-06）も置く．
+    pub fn with_junctions(pipes: Vec<(PipeConfig, Vec<Prim>)>, volumes: Vec<(VolumeConfig, VolumeInit)>, junctions: Vec<JunctionConfig>, links: Vec<[Link; 2]>) -> Result<Self, SystemError> {
         stub!();
         if pipes.is_empty() || pipes.len() != links.len() {
             return Err(SystemError::Config("管とつなぎ先の数が合わない"));
@@ -167,6 +178,14 @@ impl System {
                         let y: [f64; NY] = std::array::from_fn(|k| v.q[2 + k] / m);
                         EndConfig { psi, p0: init_pressure(v, &gas, &real), t0: v.st.t, y0: y }
                     }
+                    Link::Junction { index, .. } => {
+                        if index >= junctions.len() {
+                            return Err(SystemError::Config("つなぎ先の合流部の番号が無い"));
+                        }
+                        // 作る時点は端のセルの気体の容器（段ごとに合流部の解に置き換える）
+                        let w = if side == 0 { init[0] } else { init[init.len() - 1] };
+                        EndConfig { psi: 1.0, p0: w.p, t0: w.p / (w.rho * gas.r), y0: w.y }
+                    }
                 };
                 if side == 0 { cfg.left = e } else { cfg.right = e }
             }
@@ -187,7 +206,22 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: v.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0 };
+        // 合流部の枝（つなぎ先から作る．2 本以上，上限 8）
+        let mut juncs: Vec<Junction> = junctions.into_iter().map(|c| Junction::new(c, vec![])).collect();
+        for (i, l) in links.iter().enumerate() {
+            for (side, l) in l.iter().enumerate() {
+                if let Link::Junction { index, phi } = *l {
+                    juncs[index].branches.push(Branch { pipe: i, left: side == 0, phi });
+                }
+            }
+        }
+        for j in juncs.iter_mut() {
+            if j.branches.len() < 2 || j.branches.len() > crate::junction::MAX_BRANCH {
+                return Err(SystemError::Config("合流部の枝は 2 本以上 8 本以下"));
+            }
+            j.init(&sys_pipes, &gas, &real).map_err(|_| SystemError::Config("合流部の初めの気体が求まらない"))?;
+        }
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0 };
         s.volume_states().map_err(|i| SystemError::Volume { name: s.vols[i].cfg.name.clone(), time: 0.0 })?;
         Ok(s)
     }
@@ -209,6 +243,11 @@ impl System {
     }
     pub fn n_volumes(&self) -> usize {
         self.vols.len()
+    }
+    /// 合流部の静圧，比全 enthalpy，解き方の記録．
+    pub fn junction_state(&self, i: usize) -> (f64, f64, JunctionStats) {
+        let j = &self.juncs[i];
+        (j.p, j.h, j.stats)
     }
     /// 容積の原始の量（最後に求めた時点）．
     pub fn volume_state(&self, i: usize) -> VolumeState {
@@ -295,6 +334,7 @@ impl System {
             for (side, l) in l.iter().enumerate() {
                 if let Link::Volume { index, psi } = *l {
                     let st = self.vols[index].st;
+                    // 容積による合流部も同じ：管端は容積のよどみ圧と比全 enthalpy をそのまま見る（E-J06，E-J07）
                     let e = EndConfig { psi, p0: st.p, t0: st.t, y0: st.y };
                     self.pipes[i].set_end_vessel(side == 0, e, st.gamma, st.r, st.h);
                 }
@@ -338,6 +378,13 @@ impl System {
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
             self.connect();
+            // 合流部を解き，枝の管端の解を管に渡す（S-06）
+            for jn in 0..self.juncs.len() {
+                if let Err(error) = self.juncs[jn].solve(&mut self.pipes, &self.gas, &self.real) {
+                    let name = self.juncs[jn].cfg.name.clone();
+                    return Err(self.abort_all(SystemError::Junction { name, error, time: self.t }));
+                }
+            }
             for v in self.vols.iter_mut() {
                 v.k = [0.0; NQ];
                 if let Some(w) = v.cfg.wall {

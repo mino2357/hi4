@@ -173,7 +173,7 @@
 
 ## 6. 仕様（S）
 
-状態：案 1，承認 5．仕様を承認できるのは，もとの要件がすべて承認されているときだけ．「案」は利用者の承認の前で，実装のもとにしない．
+状態：案 0，承認 6．仕様を承認できるのは，もとの要件がすべて承認されているときだけ．「案」は利用者の承認の前で，実装のもとにしない．
 
 | 番号 | 題 | 状態 | もとの要件 | 前提 | ファイル | 読む範囲 |
 | :--- | :--- | :--- | :--- | :--- | :--- | ---: |
@@ -182,7 +182,7 @@
 | S-03 | 段階 1b：6 成分の熱物性と，CO と NO を拘束した平衡（管） | 承認（2026-11-30） | R-06 R-13 | S-01 S-02 | `spec/S-03.md`（3858） | 28455 |
 | S-04 | 段階 1c：管の中の CO と NO の反応速度 | 承認（2026-11-30） | R-06 R-13 R-17 | – | `spec/S-04.md`（3454） | 24368 |
 | S-05 | 段階 2a：容積と，管と容積のつなぎ | 承認（2026-11-30） | R-03 R-07 | – | `spec/S-05.md`（3187） | 12003 |
-| S-06 | 段階 2b：合流部と分岐 | 案 | R-08 | – | `spec/S-06.md`（3369） | 9494 |
+| S-06 | 段階 2b：合流部と分岐 | 承認（2026-11-30） | R-08 | – | `spec/S-06.md`（3436） | 9561 |
 
 ## 7. そのほかのファイル
 
@@ -191,7 +191,7 @@
 | `CLAUDE.md` | 5882 |
 | `README.md` | 372 |
 | `tools/dev/bench_page.js` | 3598 |
-| `tools/dev/bench_wasm.js` | 1614 |
+| `tools/dev/bench_wasm.js` | 1646 |
 | `tools/dev/decide.js` | 2430 |
 | `tools/dev/docs.js` | 6865 |
 | `tools/dev/index.js` | 4700 |
@@ -212,7 +212,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 4661 |
+| `docs/changes/2026-11-29-handover.md` | 4915 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -227,3 +227,4 @@
 | `docs/changes/2026-11-30-impl-stage1b.md` | 6715 |
 | `docs/changes/2026-11-30-impl-stage1c.md` | 3679 |
 | `docs/changes/2026-11-30-impl-stage2a.md` | 2254 |
+| `docs/changes/2026-11-30-impl-stage2b.md` | 2180 |

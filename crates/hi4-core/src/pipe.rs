@@ -106,6 +106,17 @@ pub struct ThermoStats {
     pub clamped: u64,
 }
 
+/// 管端の方程式の解（流束と管端の状態は管の正の向き）．
+#[derive(Clone, Copy, Debug)]
+pub struct EndResult {
+    pub flux: Flux,
+    pub bnd: Prim,
+    pub p_b: f64,
+    pub iters: u32,
+    pub p_star: f64,
+    pub at_edge: bool,
+}
+
 /// 容器の状態（凍結した比熱比と気体定数，比全 enthalpy）．
 #[derive(Clone, Copy, Debug)]
 struct Vessel {
@@ -139,6 +150,8 @@ pub struct Pipe {
     rg: Vec<f64>,
     ecell: Vec<f64>,
     warm: Vec<Warm>,
+    /// 合流部が求めた管端の解（次の段の右辺で使う）
+    end_override: [Option<EndResult>; 2],
     /// 拘束しない平衡（E-R01）の手がかり（反応の段）
     warm_eq: Vec<Warm>,
     /// 反応で生じた CO と NO の質量の積算 [kg]（保存の検査）
@@ -263,6 +276,7 @@ impl Pipe {
             ecell: vec![0.0; n],
             warm,
             warm_eq: vec![Warm::default(); n],
+            end_override: [None, None],
             produced: [0.0; 2],
             q,
             t: 0.0,
@@ -539,16 +553,42 @@ impl Pipe {
     }
 
     fn end_flux(&mut self, left: bool) -> Result<Flux, Error> {
-        let (i, ec, slot) = if left { (0, self.cfg.left, 0) } else { (self.n - 1, self.cfg.right, 1) };
+        let slot = if left { 0 } else { 1 };
+        let r = match self.end_override[slot].take() {
+            // 合流部が求めた流束をそのまま使う（S-06：流束を 1 回だけ求めて共有する）
+            Some(r) => r,
+            None => {
+                let (ec, ves) = (if left { self.cfg.left } else { self.cfg.right }, self.vessel[slot]);
+                let r = self.end_trial(left, &ec, ves.gas.gamma, ves.gas.r, ves.h)?;
+                self.stats.solves += 1;
+                self.stats.iters += r.iters as u64;
+                let b = match r.iters { 0 => 0, 1..=2 => 1, 3..=5 => 2, 6..=10 => 3, 11..=20 => 4, _ => 5 };
+                self.stats.hist[b] += 1;
+                if r.iters > self.stats.max_iters {
+                    self.stats.max_iters = r.iters;
+                    self.stats.worst = (ec.psi, r.p_star / ec.p0, r.at_edge);
+                }
+                r
+            }
+        };
+        self.pb[slot] = r.p_b;
+        self.bnd[slot] = r.bnd;
+        Ok(r.flux)
+    }
+
+    /// 管端の方程式（S-02）を，与えた容器の値で解く（管の状態は変えない）．流束と管端の状態は管の正の向き．
+    /// `gamma`，`r` は容器の凍結した比熱比と気体定数，`h` は容器の比全 enthalpy．
+    pub fn end_trial(&self, left: bool, ec: &EndConfig, gamma: f64, r: f64, h: f64) -> Result<EndResult, Error> {
+        let (i, slot) = if left { (0, 0) } else { (self.n - 1, 1) };
         // 管端の方程式に渡すのは，端のセルの値を面まで外挿した値（勾配は内側の 2 つの差を制限したもの）．正でなければセルの値
         let mut c = self.cell(i);
-        let (i1, i2, h) = if left { (1, 2, -0.5 * self.cfg.dx[0]) } else { (self.n - 2, self.n - 3, 0.5 * self.cfg.dx[self.n - 1]) };
+        let (i1, i2, hh) = if left { (1, 2, -0.5 * self.cfg.dx[0]) } else { (self.n - 2, self.n - 3, 0.5 * self.cfg.dx[self.n - 1]) };
         let d1 = 0.5 * (self.cfg.dx[i] + self.cfg.dx[i1]);
         let d2 = 0.5 * (self.cfg.dx[i1] + self.cfg.dx[i2]);
         let ext = |v: usize| -> f64 {
             let (w0, w1, w2) = (self.w[v][i], self.w[v][i1], self.w[v][i2]);
             let (s1, s2) = if left { ((w1 - w0) / d1, (w2 - w1) / d2) } else { ((w0 - w1) / d1, (w1 - w2) / d2) };
-            w0 + h * limit(self.cfg.limiter, s1, s2)
+            w0 + hh * limit(self.cfg.limiter, s1, s2)
         };
         let f = Prim { rho: ext(0), u: ext(1), p: ext(2), y: c.y };
         if f.rho > 0.0 && f.p > 0.0 {
@@ -559,7 +599,7 @@ impl Pipe {
         }
         // Q-05：端のセルの凍結した比熱比と気体定数
         let cg = Gas { gamma: self.gam[i], r: self.rg[i], mu: self.cfg.gas.mu, pr: self.cfg.gas.pr };
-        let ves = self.vessel[slot];
+        let gv = Gas { gamma, r, mu: self.cfg.gas.mu, pr: self.cfg.gas.pr };
         let real = self.cfg.real.as_ref();
         let (y_i, r_i, warm0) = (c.y, self.rg[i], self.warm[i]);
         let h_out = |rho: f64, p: f64| -> f64 {
@@ -574,21 +614,12 @@ impl Pipe {
                 }
             }
         };
-        let r = end::solve(&cg, &ves.gas, &c, &ec, self.pb[slot], h_out, ves.h).map_err(|fail| Error::End { left, fail, time: self.t })?;
+        let r = end::solve(&cg, &gv, &c, ec, self.pb[slot], h_out, h).map_err(|fail| Error::End { left, fail, time: self.t })?;
         if !r.flux.e.is_finite() {
             return Err(Error::End { left, fail: EndFail::Vacuum, time: self.t });
         }
-        self.pb[slot] = r.p_b;
         let yb = if r.u_b > 0.0 { c.y } else { ec.y0 };
-        self.bnd[slot] = Prim { rho: r.rho_b, u: if left { -r.u_b } else { r.u_b }, p: r.p_b, y: yb };
-        self.stats.solves += 1;
-        self.stats.iters += r.iters as u64;
-        let b = match r.iters { 0 => 0, 1..=2 => 1, 3..=5 => 2, 6..=10 => 3, 11..=20 => 4, _ => 5 };
-        self.stats.hist[b] += 1;
-        if r.iters > self.stats.max_iters {
-            self.stats.max_iters = r.iters;
-            self.stats.worst = (ec.psi, r.p_star / ec.p0, r.at_edge);
-        }
+        let bnd = Prim { rho: r.rho_b, u: if left { -r.u_b } else { r.u_b }, p: r.p_b, y: yb };
         let mut f = r.flux;
         if left {
             // 端へ向かう向き（左）から，管の正の向きへ直す
@@ -598,7 +629,12 @@ impl Pipe {
                 *y = -*y;
             }
         }
-        Ok(f)
+        Ok(EndResult { flux: f, bnd, p_b: r.p_b, iters: r.iters, p_star: r.p_star, at_edge: r.at_edge })
+    }
+
+    /// 次の段の右辺で，管端の方程式を解かずに使う流束と管端の状態（合流部．S-06）．
+    pub fn set_end_override(&mut self, left: bool, r: EndResult) {
+        self.end_override[if left { 0 } else { 1 }] = Some(r);
     }
 
     /// 右辺 $dq/dt$ を `k` に書く（E-P01〜E-P04 と源の項）．原始変数は求めてあること．
@@ -674,6 +710,7 @@ impl Pipe {
 
     fn fail(&mut self, e: Error) -> Error {
         self.df_on = false;
+        self.end_override = [None, None];
         for v in 0..NV {
             self.q[v].copy_from_slice(&self.q0[v]);
         }

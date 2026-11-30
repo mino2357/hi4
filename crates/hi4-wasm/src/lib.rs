@@ -76,7 +76,12 @@ pub fn bench_pipe_mode(n: usize, mode: u32) -> Pipe {
 /// 段階 2a の測定の系：管 4 本（各 `n` セル，長さ 2 m）と容積 2 つ（各 1 L）．既燃ガス 1150 K，管 0 の中央に圧力の山．
 /// 管 0：閉端 → 容積 0，管 1：容積 0 → 容積 1，管 2：容積 0 → 容積 1，管 3：容積 1 → 閉端．
 pub fn bench_system(n: usize, reactions: bool) -> hi4_core::System {
-    use hi4_core::{EndConfig, Link, VolumeConfig, VolumeInit};
+    bench_system_with(n, reactions, false)
+}
+
+/// `junction` が真なら，容積 0 を向きを扱う合流部に替える（段階 2b の測定）．
+pub fn bench_system_with(n: usize, reactions: bool, junction: bool) -> hi4_core::System {
+    use hi4_core::{EndConfig, JunctionConfig, Link, VolumeConfig, VolumeInit};
     let g = RealGas::default();
     let y = burned(&g, 1.0);
     let t = 1150.0;
@@ -105,13 +110,19 @@ pub fn bench_system(n: usize, reactions: bool) -> hi4_core::System {
     let v = |name: &str| (VolumeConfig { name: name.to_string(), volume: 1e-3, wall: None }, VolumeInit { p: 101_325.0, t, y });
     let c = EndConfig::closed();
     let l = |i: usize| Link::Volume { index: i, psi: 1.0 };
+    if junction {
+        let jn = |phi: f64| Link::Junction { index: 0, phi };
+        let v1 = Link::Volume { index: 0, psi: 1.0 };
+        return hi4_core::System::with_junctions(pipes, vec![v("容積 1")], vec![JunctionConfig::new("合流部")], vec![[Link::Fixed(c), jn(std::f64::consts::PI)], [jn(0.5), v1], [jn(-0.5), v1], [v1, Link::Fixed(c)]]).expect("測定の系の設定");
+    }
     hi4_core::System::new(pipes, vec![v("容積 0"), v("容積 1")], vec![[Link::Fixed(c), l(0)], [l(0), l(1)], [l(0), l(1)], [l(1), Link::Fixed(c)]]).expect("測定の系の設定")
 }
 
 /// 段階 2a の測定：系を `steps` ステップ進め，進んだ時刻を返す（誤りは −1）．
 #[no_mangle]
 pub extern "C" fn hi4_bench_system(n: u32, steps: u32, reactions: u32) -> f64 {
-    let mut s = bench_system(n as usize, reactions != 0);
+    // reactions：1 の位は反応，10 の位は合流部
+    let mut s = bench_system_with(n as usize, !reactions.is_multiple_of(10), reactions >= 10);
     for _ in 0..steps {
         if s.step_once(f64::INFINITY).is_err() {
             return -1.0;
