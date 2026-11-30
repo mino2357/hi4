@@ -221,3 +221,4 @@
 | `docs/changes/2026-11-29-review-fixes.md` | 1991 |
 | `docs/changes/2026-11-29-spec-stage1a.md` | 879 |
 | `docs/changes/2026-11-29-thermo-composition.md` | 973 |
+| `docs/changes/2026-11-30-impl-stage1b.md` | 4899 |
