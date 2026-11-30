@@ -1,4 +1,4 @@
-//! 壁面の摩擦と熱伝達（`docs/model/eq-wall.md` の E-F01〜E-F05，E-U00）．
+//! 壁面の摩擦と熱伝達と壁温（`docs/model/eq-wall.md` の E-F01〜E-F05，E-U00，E-U01）．
 
 use crate::gas::Gas;
 
@@ -11,7 +11,27 @@ pub struct Friction {
     pub f_re: f64,
 }
 
-/// 壁の熱の設定（E-U00：壁温は一定）．
+/// 壁の熱容量の設定（E-U01．S-07）．円管の肉厚として，セルごとの熱容量と内外の面積を決める．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WallMass {
+    /// 壁の厚さ $t_w$ [m]
+    pub thickness: f64,
+    /// 壁の密度 [kg/m³] と比熱 [J/(kg·K)]
+    pub rho: f64,
+    pub c: f64,
+    /// 外側の熱伝達率 $h_e$ [W/(m²·K)] と周りの温度 $T_{amb}$ [K]
+    pub h_e: f64,
+    pub t_amb: f64,
+}
+
+/// E-U01：壁温の変化の速さ $dT_w/dt$．`q_gas` は壁から気体へ入る熱 [W]（E-P03 の熱の項と同じ数），`c_w` は壁の熱容量 [J/K]．
+#[inline]
+pub fn wall_rate(c_w: f64, q_gas: f64, h_e: f64, a_e: f64, t_amb: f64, tw: f64) -> f64 {
+    stub!();
+    (-q_gas - h_e * a_e * (tw - t_amb)) / c_w // E-U01
+}
+
+/// 壁の熱の設定（E-U00：壁温は一定．`PipeConfig::wall_mass` があれば `tw` は初めの壁温）．
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Heat {
     /// 熱伝達の倍率 $k_h$

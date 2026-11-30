@@ -370,8 +370,7 @@ impl System {
         for v in self.vols.iter_mut() {
             v.q0 = v.q;
         }
-        const COEF: [(f64, f64, f64); 3] = [(0.0, 1.0, 1.0 / 6.0), (0.75, 0.25, 1.0 / 6.0), (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)];
-        for (s, &(a, b, wgt)) in COEF.iter().enumerate() {
+        for (s, &(a, b, wgt)) in crate::pipe::SSP_RK3.iter().enumerate() {
             // (a) 容積の原始の量，(b) 管端の容器の値
             if let Err(i) = self.volume_states() {
                 let name = self.vols[i].cfg.name.clone();

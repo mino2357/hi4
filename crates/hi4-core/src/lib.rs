@@ -34,4 +34,4 @@ pub use pipe::{EndResult, Error, Limiter, Pipe, PipeConfig};
 pub use junction::{JunctionConfig, JunctionStats};
 pub use system::{Link, System, SystemError, VolumeConfig, VolumeInit, VolumeWall};
 pub use thermo::RealGas;
-pub use wall::{Friction, Heat};
+pub use wall::{Friction, Heat, WallMass};
