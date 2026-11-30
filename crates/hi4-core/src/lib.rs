@@ -14,13 +14,19 @@ pub mod end;
 pub mod flux;
 pub mod gas;
 pub mod pipe;
+pub mod thermo;
 pub mod wall;
 
-/// 運ぶ成分の数（基底の 4 成分．段階 1a では受け身の量）．
-pub const NY: usize = 4;
+/// 運ぶ成分の数：基底の 4 成分（0 未燃の空気，1 燃料の蒸気，2 既燃ガスの空気由来，3 既燃ガスの燃料由来．和は 1）と，その中の内訳の CO（4），NO（5）．
+pub const NY: usize = 6;
+/// 未燃の空気だけの組成．
+pub const Y_AIR: [f64; NY] = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// 基底の成分の数（共通の制限の係数を掛ける）．
+pub const NB: usize = 4;
 
 pub use end::EndConfig;
 pub use flux::Prim;
 pub use gas::Gas;
 pub use pipe::{Error, Limiter, Pipe, PipeConfig};
+pub use thermo::RealGas;
 pub use wall::{Friction, Heat};

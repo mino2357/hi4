@@ -187,8 +187,8 @@
 | :--- | ---: |
 | `CLAUDE.md` | 5882 |
 | `README.md` | 372 |
-| `tools/dev/bench_page.js` | 3212 |
-| `tools/dev/bench_wasm.js` | 821 |
+| `tools/dev/bench_page.js` | 3440 |
+| `tools/dev/bench_wasm.js` | 1109 |
 | `tools/dev/decide.js` | 2430 |
 | `tools/dev/docs.js` | 6865 |
 | `tools/dev/index.js` | 4700 |
@@ -198,7 +198,7 @@
 | `tools/dev/model_page.js` | 4537 |
 | `tools/dev/model_selftest.js` | 3025 |
 | `tools/dev/scope.js` | 1401 |
-| `tools/dev/trace.js` | 1740 |
+| `tools/dev/trace.js` | 1746 |
 | `tools/dev/verify.js` | 768 |
 | `docs/changes/2026-11-27-req-stage1.md` | 4785 |
 | `docs/changes/2026-11-27-scope-decisions.md` | 1568 |

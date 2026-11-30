@@ -1,15 +1,22 @@
 //! 数値流束（E-P11：HLLC．Toro，Spruce，Speares 1994）．
 
-use crate::gas::Gas;
 use crate::NY;
 
-/// 面の片側の原始変数．
+/// セルや面の原始変数．
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Prim {
     pub rho: f64,
     pub u: f64,
     pub p: f64,
     pub y: [f64; NY],
+}
+
+/// 面の片側の状態：原始変数と，熱物性から求めた比内部エネルギー（生成 enthalpy を含む）と音速（組成を凍結した値．E-H06）．
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Side {
+    pub w: Prim,
+    pub e: f64,
+    pub a: f64,
 }
 
 /// 保存量の流束 $(\rho u,\ \rho u^2 + p,\ \rho H u,\ \rho Y_k u)$．
@@ -22,8 +29,9 @@ pub struct Flux {
 }
 
 #[inline]
-fn phys(gas: &Gas, w: &Prim) -> (Flux, f64) {
-    let e_tot = gas.energy(w.rho, w.p) + 0.5 * w.u * w.u;
+fn phys(s: &Side) -> (Flux, f64) {
+    let w = &s.w;
+    let e_tot = s.e + 0.5 * w.u * w.u;
     let m = w.rho * w.u;
     let mut y = [0.0; NY];
     for k in 0..NY {
@@ -33,16 +41,15 @@ fn phys(gas: &Gas, w: &Prim) -> (Flux, f64) {
 }
 
 /// E-P11：HLLC の流束．波の速さは Davis の見積もり．
-pub fn hllc(gas: &Gas, l: &Prim, r: &Prim) -> Flux {
-    let al = gas.sound(l.rho, l.p);
-    let ar = gas.sound(r.rho, r.p);
-    let sl = (l.u - al).min(r.u - ar);
-    let sr = (l.u + al).max(r.u + ar);
-    let (fl, el) = phys(gas, l);
+pub fn hllc(ls: &Side, rs: &Side) -> Flux {
+    let (l, r) = (&ls.w, &rs.w);
+    let sl = (l.u - ls.a).min(r.u - rs.a);
+    let sr = (l.u + ls.a).max(r.u + rs.a);
+    let (fl, el) = phys(ls);
     if sl >= 0.0 {
         return fl;
     }
-    let (fr, er) = phys(gas, r);
+    let (fr, er) = phys(rs);
     if sr <= 0.0 {
         return fr;
     }

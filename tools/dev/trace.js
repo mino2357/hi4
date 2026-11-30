@@ -4,7 +4,7 @@
    使い方： node tools/dev/trace.js         足りないものがあれば終了コード 1 */
 'use strict';
 const fs=require('fs'),path=require('path'),D=require('./docs.js'),root=D.root;
-const expand=s=>{const out=new Set();for(const m of s.matchAll(/([EK])-([A-Z]{0,2})(\d\d)(?:〜\1-\2(\d\d))?/g)){const a=+m[3],b=m[4]?+m[4]:a;for(let k=a;k<=b;k++)out.add(m[1]+'-'+m[2]+String(k).padStart(2,'0'))}return out};
+const expand=s=>{const out=new Set();for(const m of s.matchAll(/([EK])-([A-Z]{0,2})(\d{2,3})(?:〜\1-\2(\d{2,3}))?/g)){const a=+m[3],b=m[4]?+m[4]:a;for(let k=a;k<=b;k++)out.add(m[1]+'-'+m[2]+String(k).padStart(2,'0'))}return out};
 const rs=[];const walk=d=>{if(!fs.existsSync(d))return;for(const f of fs.readdirSync(d)){const p=path.join(d,f);if(f==='target')continue;const st=fs.statSync(p);if(st.isDirectory())walk(p);else if(f.endsWith('.rs'))rs.push(fs.readFileSync(p,'utf8'))}};
 walk(path.join(root,'crates'));
 const code=rs.join('\n'),eqIn=new Set(),kIn=new Set();

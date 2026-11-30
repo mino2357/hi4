@@ -1,20 +1,24 @@
-//! 管 1 本の計算（`docs/model/eq-pipe.md` の E-P01〜E-P12．仕様 S-01）．
+//! 管 1 本の計算（`docs/model/eq-pipe.md` の E-P01〜E-P12．仕様 S-01，S-03）．
 //!
 //! 状態はセルごとの保存量（単位体積あたり）$\rho$，$\rho u$，$\rho E$，$\rho Y_k$ を量ごとの配列に持つ．
-//! `step` の中ではヒープを確保しない．
+//! 熱物性は，比熱が一定の気体（検証用）か，6 成分と拘束した平衡（S-03）．`step` の中ではヒープを確保しない．
 
 use crate::end::{self, EndConfig, EndFail};
-use crate::flux::{hllc, Flux, Prim};
+use crate::flux::{hllc, Flux, Prim, Side};
 use crate::gas::Gas;
+use crate::thermo::{RealGas, Warm};
 use crate::wall::{self, Friction, Heat};
-use crate::NY;
+use crate::{NB, NY};
 
 const NV: usize = 3 + NY;
 
 /// 管の設定．
 #[derive(Clone, Debug)]
 pub struct PipeConfig {
+    /// 比熱が一定の気体（`real` が無いとき）．粘性係数と Prandtl 数は，`real` が無いときの壁の式に使う
     pub gas: Gas,
+    /// 6 成分と拘束した平衡（S-03）．`None` なら比熱が一定の気体
+    pub real: Option<RealGas>,
     /// セルの幅 $\Delta x_i$ [m]（$N$ 個）
     pub dx: Vec<f64>,
     /// 面の断面積 $A_{i+1/2}$ [m²]（$N+1$ 個．左の端から）
@@ -29,6 +33,8 @@ pub struct PipeConfig {
     pub right: EndConfig,
     /// 勾配の制限関数（E-P10．既定は MC．S-01）
     pub limiter: Limiter,
+    /// 組成の境目の圧力の乱れを抑える double-flux（Q-10 で比べるための選択．既定は使わない．エネルギーを厳密には保存しない）
+    pub double_flux: bool,
 }
 
 /// 勾配の制限関数．
@@ -40,11 +46,12 @@ pub enum Limiter {
 }
 
 impl PipeConfig {
-    /// 一様な管（断面積と直径が一定，摩擦と熱なし，両端は閉端）．
+    /// 一様な管（断面積と直径が一定，摩擦と熱なし，両端は閉端．比熱が一定の気体）．
     pub fn uniform(gas: Gas, n: usize, length: f64, d: f64) -> Self {
         let a = 0.25 * std::f64::consts::PI * d * d;
         PipeConfig {
             gas,
+            real: None,
             dx: vec![length / n as f64; n],
             area: vec![a; n + 1],
             diam: vec![d; n],
@@ -54,6 +61,7 @@ impl PipeConfig {
             left: EndConfig::closed(),
             right: EndConfig::closed(),
             limiter: Limiter::Mc,
+            double_flux: false,
         }
     }
 }
@@ -61,7 +69,7 @@ impl PipeConfig {
 /// 計算を止めた理由（リリースの作成でも返す）．
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Error {
-    /// 密度か圧力が正でないか，有限でない値になった（状態は段の前に戻してある）
+    /// 密度か圧力が正でないか，有限でない値になったか，温度の逆算が区間の外に出た（状態は段の前に戻してある）
     NonPhysical { cell: usize, time: f64 },
     /// 管端の方程式が解けなかった（`left` は左の端か）
     End { left: bool, fail: EndFail, time: f64 },
@@ -81,6 +89,25 @@ pub struct EndStats {
     pub worst: (f64, f64, bool),
 }
 
+/// 熱物性の呼び出しの数（S-03 の「測ること」）．
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThermoStats {
+    /// セルの温度の逆算の回数と，面の温度の回数
+    pub cells: u64,
+    pub faces: u64,
+    /// 低温の代数の解だけで済んだ面
+    pub faces_direct: u64,
+    /// 元素の量から作れない CO，NO を縮めた回数
+    pub clamped: u64,
+}
+
+/// 容器の状態（凍結した比熱比と気体定数，比全 enthalpy）．
+#[derive(Clone, Copy, Debug)]
+struct Vessel {
+    gas: Gas,
+    h: f64,
+}
+
 pub struct Pipe {
     cfg: PipeConfig,
     n: usize,
@@ -92,12 +119,28 @@ pub struct Pipe {
     w: [Vec<f64>; NV],
     sl: [Vec<f64>; NV],
     f: Vec<Flux>,
+    /// double-flux：ステップの初めに凍結した，セルごとの比熱比と内部エネルギーの基準（$e = p/((\gamma^*-1)\rho) + e_0^*$）
+    gstar: Vec<f64>,
+    e0star: Vec<f64>,
+    df_on: bool,
+    /// double-flux の面のエネルギーの流束（左のセルの式と，右のセルの式）
+    fe_l: Vec<f64>,
+    fe_r: Vec<f64>,
+    /// double-flux で，ステップの終わりに 6 成分の式に戻したときのエネルギーの変化の積算 [J]
+    df_energy: f64,
+    /// セルの温度，凍結した比熱比，気体定数，内部エネルギー，平衡の手がかり
+    temp: Vec<f64>,
+    gam: Vec<f64>,
+    rg: Vec<f64>,
+    ecell: Vec<f64>,
+    warm: Vec<Warm>,
     t: f64,
     steps: u64,
     last_dt: f64,
     pb: [f64; 2],
     stopped: Option<Error>,
     stats: EndStats,
+    tstats: ThermoStats,
     /// 管端から入った量の積算（質量，運動量（使わない），全エネルギー，成分）
     inflow: [f64; NV],
     inflow0: [f64; NV],
@@ -105,6 +148,7 @@ pub struct Pipe {
     qwall: f64,
     /// 管端の状態（左，右．流速は管の正の向き）．端のセルの勾配に使う
     bnd: [Prim; 2],
+    vessel: [Vessel; 2],
 }
 
 #[inline]
@@ -135,13 +179,30 @@ fn arr(n: usize) -> [Vec<f64>; NV] {
     std::array::from_fn(|_| vec![0.0; n])
 }
 
+/// 容器の凍結した値．6 成分の気体では，$p_0 = \rho_0 R(T_0, \rho_0) T_0$ を $\rho_0$ について解く．
+fn vessel_of(cfg: &PipeConfig, e: &EndConfig) -> Result<Vessel, Error> {
+    match &cfg.real {
+        None => Ok(Vessel { gas: cfg.gas, h: cfg.gas.cp() * e.t0 }),
+        Some(rg) => {
+            let mut w = Warm::default();
+            let mut rho = e.p0 / (rg.r_air() * e.t0);
+            let mut pr = rg.props(e.t0, rho, &e.y0, &mut w).map_err(|_| Error::Config("容器の熱物性が求まらない"))?;
+            for _ in 0..30 {
+                rho = e.p0 / (pr.r * e.t0);
+                pr = rg.props(e.t0, rho, &e.y0, &mut w).map_err(|_| Error::Config("容器の熱物性が求まらない"))?;
+            }
+            Ok(Vessel { gas: Gas { gamma: (pr.cv + pr.r) / pr.cv, r: pr.r, mu: rg.mu, pr: rg.pr }, h: pr.e + pr.r * e.t0 })
+        }
+    }
+}
+
 impl Pipe {
     /// 設定と初めの状態（セルごとの原始変数）から作る．
     pub fn new(cfg: PipeConfig, init: &[Prim]) -> Result<Self, Error> {
         stub!();
         let n = cfg.dx.len();
-        if n < 2 || cfg.area.len() != n + 1 || cfg.diam.len() != n || init.len() != n {
-            return Err(Error::Config("セルの数と，面，直径，初めの状態の数が合わない"));
+        if n < 3 || cfg.area.len() != n + 1 || cfg.diam.len() != n || init.len() != n {
+            return Err(Error::Config("セルの数（3 以上）と，面，直径，初めの状態の数が合わない"));
         }
         if !(cfg.cfl > 0.0 && cfg.cfl <= 1.0) {
             return Err(Error::Config("CFL 数は 0 より大きく 1 以下"));
@@ -149,19 +210,29 @@ impl Pipe {
         // E-P01：セルの体積
         let vol: Vec<f64> = (0..n).map(|i| 0.5 * cfg.dx[i] * (cfg.area[i] + cfg.area[i + 1])).collect();
         let mut q = arr(n);
+        let mut temp = vec![300.0; n];
+        let mut warm = vec![Warm::default(); n];
         for (i, w) in init.iter().enumerate() {
             if !(w.rho > 0.0 && w.p > 0.0 && w.rho.is_finite() && w.p.is_finite() && w.u.is_finite()) {
                 return Err(Error::Config("初めの状態の密度と圧力は正で有限"));
             }
-            let e = cfg.gas.energy(w.rho, w.p) + 0.5 * w.u * w.u;
+            let e = match &cfg.real {
+                None => cfg.gas.energy(w.rho, w.p),
+                Some(rg) => {
+                    let (t, pr) = rg.temperature_p(w.rho, w.p, &w.y, 0.0, &mut warm[i]).map_err(|_| Error::Config("初めの状態の温度が区間の外"))?;
+                    temp[i] = t;
+                    pr.e
+                }
+            };
             q[0][i] = w.rho;
             q[1][i] = w.rho * w.u;
-            q[2][i] = w.rho * e;
+            q[2][i] = w.rho * (e + 0.5 * w.u * w.u);
             for k in 0..NY {
                 q[3 + k][i] = w.rho * w.y[k];
             }
         }
         let pb = [init[0].p, init[n - 1].p];
+        let vessel = [vessel_of(&cfg, &cfg.left)?, vessel_of(&cfg, &cfg.right)?];
         Ok(Pipe {
             n,
             vol,
@@ -171,6 +242,17 @@ impl Pipe {
             w: arr(n),
             sl: arr(n),
             f: vec![Flux::default(); n + 1],
+            gstar: vec![1.4; n],
+            e0star: vec![0.0; n],
+            df_on: false,
+            fe_l: vec![0.0; n + 1],
+            fe_r: vec![0.0; n + 1],
+            df_energy: 0.0,
+            temp,
+            gam: vec![1.4; n],
+            rg: vec![287.0; n],
+            ecell: vec![0.0; n],
+            warm,
             q,
             t: 0.0,
             steps: 0,
@@ -178,10 +260,12 @@ impl Pipe {
             pb,
             stopped: None,
             stats: EndStats::default(),
+            tstats: ThermoStats::default(),
             inflow: [0.0; NV],
             inflow0: [0.0; NV],
             qwall: 0.0,
             bnd: [init[0], init[n - 1]],
+            vessel,
             cfg,
         })
     }
@@ -204,6 +288,13 @@ impl Pipe {
     pub fn end_stats(&self) -> EndStats {
         self.stats
     }
+    pub fn thermo_stats(&self) -> ThermoStats {
+        self.tstats
+    }
+    /// double-flux で，6 成分の式に戻したときのエネルギーの変化の積算 [J]（保存の崩れ）．
+    pub fn double_flux_energy(&self) -> f64 {
+        self.df_energy
+    }
     /// 管端から入った質量，全エネルギー（壁の熱を含む），成分の積算（運動量の欄は使わない）．保存の検査に使う．
     pub fn inflow(&self) -> [f64; NV] {
         self.inflow
@@ -219,17 +310,24 @@ impl Pipe {
     pub fn x(&self, i: usize) -> f64 {
         self.cfg.dx[..i].iter().sum::<f64>() + 0.5 * self.cfg.dx[i]
     }
+    /// セルの温度（最後に原始変数を求めた時点）．
+    pub fn temperature(&self, i: usize) -> f64 {
+        self.temp[i]
+    }
 
-    /// セルの原始変数（E-P05〜E-P09）．
+    /// セルの原始変数（E-P05〜E-P09）．6 成分の気体では，最後に原始変数を求めた時点の圧力．
     pub fn prim(&self, i: usize) -> Prim {
         let rho = self.q[0][i];
         let u = self.q[1][i] / rho;
-        let e = self.q[2][i] / rho - 0.5 * u * u;
         let mut y = [0.0; NY];
         for k in 0..NY {
             y[k] = self.q[3 + k][i] / rho;
         }
-        Prim { rho, u, p: self.cfg.gas.pressure(rho, e), y }
+        let p = match &self.cfg.real {
+            None => self.cfg.gas.pressure(rho, self.q[2][i] / rho - 0.5 * u * u),
+            Some(_) => rho * self.rg[i] * self.temp[i],
+        };
+        Prim { rho, u, p, y }
     }
 
     /// 管の中の質量，全エネルギー，成分の質量の和（保存の検査）．
@@ -238,9 +336,12 @@ impl Pipe {
     }
 
     /// 管端の容器を変える（E-E01 の開口の比，容器の圧力と温度）．
-    pub fn set_input(&mut self, left: EndConfig, right: EndConfig) {
+    pub fn set_input(&mut self, left: EndConfig, right: EndConfig) -> Result<(), Error> {
+        let v = [vessel_of(&self.cfg, &left)?, vessel_of(&self.cfg, &right)?];
         self.cfg.left = left;
         self.cfg.right = right;
+        self.vessel = v;
+        Ok(())
     }
 
     /// 初めの状態に戻す．
@@ -256,33 +357,65 @@ impl Pipe {
     }
 
     /// 原始変数の写しを `out` に書く（`out` の長さは $N$）．
-    pub fn snapshot(&self, out: &mut [Prim]) {
+    pub fn snapshot(&mut self, out: &mut [Prim]) -> Result<(), Error> {
+        self.primitives().map_err(|cell| Error::NonPhysical { cell, time: self.t })?;
         for (i, o) in out.iter_mut().enumerate().take(self.n) {
             *o = self.prim(i);
         }
+        Ok(())
     }
 
-    fn primitives(&mut self) {
+    /// セルの原始変数と熱物性（E-P05〜E-P09，E-H01〜E-H06）．求まらないセルの番号を返す．
+    fn primitives(&mut self) -> Result<(), usize> {
         let g = self.cfg.gas;
         for i in 0..self.n {
             let rho = self.q[0][i];
+            if !(rho > 0.0 && rho.is_finite()) {
+                return Err(i);
+            }
             let u = self.q[1][i] / rho; // E-P06
             let e = self.q[2][i] / rho - 0.5 * u * u; // E-P07，E-P09
             self.w[0][i] = rho; // E-P05
             self.w[1][i] = u;
-            self.w[2][i] = g.pressure(rho, e); // E-H03
+            let mut y = [0.0; NY];
             for k in 0..NY {
-                self.w[3 + k][i] = self.q[3 + k][i] / rho; // E-P08
+                y[k] = self.q[3 + k][i] / rho; // E-P08
+                self.w[3 + k][i] = y[k];
             }
+            let p = match &self.cfg.real {
+                Some(_) if self.df_on => {
+                    self.gam[i] = self.gstar[i];
+                    (self.gstar[i] - 1.0) * rho * (e - self.e0star[i])
+                }
+                None => {
+                    self.temp[i] = g.temperature(e);
+                    self.gam[i] = g.gamma;
+                    self.rg[i] = g.r;
+                    g.pressure(rho, e) // E-H03
+                }
+                Some(rgas) => {
+                    self.tstats.cells += 1;
+                    let (t, pr) = rgas.temperature(rho, e, &y, self.temp[i], &mut self.warm[i]).map_err(|_| i)?; // E-H01
+                    self.temp[i] = t;
+                    self.gam[i] = (pr.cv + pr.r) / pr.cv; // E-H04，E-H05
+                    self.rg[i] = pr.r; // E-H02
+                    rho * pr.r * t // E-H03
+                }
+            };
+            if !(p > 0.0 && p.is_finite() && (0..NY).all(|k| y[k].is_finite())) {
+                return Err(i);
+            }
+            self.ecell[i] = e;
+            self.w[2][i] = p;
         }
+        Ok(())
     }
 
     /// E-P12：時間の刻み．
     fn dt(&self) -> f64 {
-        let g = self.cfg.gas;
         let mut m = f64::INFINITY;
         for i in 0..self.n {
-            let a = g.sound(self.w[0][i], self.w[2][i]);
+            let a = (self.gam[i] * self.w[2][i] / self.w[0][i]).sqrt(); // E-H06
             m = m.min(self.cfg.dx[i] / (self.w[1][i].abs() + a));
         }
         self.cfg.cfl * m
@@ -297,17 +430,20 @@ impl Pipe {
         Prim { rho: self.w[0][i], u: self.w[1][i], p: self.w[2][i], y }
     }
 
+    #[inline]
+    fn cell_side(&self, i: usize) -> Side {
+        Side { w: self.cell(i), e: self.ecell[i], a: (self.gam[i] * self.w[2][i] / self.w[0][i]).sqrt() }
+    }
+
     /// E-P10：勾配（不等間隔の格子．基底の 4 成分は共通の制限の係数）．端のセルは，管端の状態を隣として使う．
     fn slopes(&mut self) {
         let n = self.n;
         let lim = self.cfg.limiter;
-        // 内側のセル（分岐の無い速い道）
         for i in 1..n - 1 {
             let hm = 0.5 * (self.cfg.dx[i - 1] + self.cfg.dx[i]);
             let hp = 0.5 * (self.cfg.dx[i] + self.cfg.dx[i + 1]);
             self.slope_cell(i, lim, hm, hp, |w, v| (w[v][i - 1], w[v][i + 1]));
         }
-        // 端のセル：管端の状態を，面までの距離で隣として使う
         let b = self.bnd;
         let bv = |p: &Prim, v: usize| match v {
             0 => p.rho,
@@ -322,13 +458,15 @@ impl Pipe {
 
     #[inline(always)]
     fn slope_cell(&mut self, i: usize, lim: Limiter, hm: f64, hp: f64, nb: impl Fn(&[Vec<f64>; NV], usize) -> (f64, f64)) {
-        for v in 0..3 {
+        // 密度，流速，圧力と，内訳の CO，NO は個別に制限する
+        for v in (0..3).chain(3 + NB..NV) {
             let (wl, wr) = nb(&self.w, v);
             let c = self.w[v][i];
             self.sl[v][i] = limit(lim, (c - wl) / hm, (wr - c) / hp);
         }
+        // 基底の 4 成分は共通の係数（面の左右でも和が 1）
         let mut theta = 1.0_f64;
-        let mut cs = [0.0; NY];
+        let mut cs = [0.0; NB];
         for (k, ck) in cs.iter_mut().enumerate() {
             let v = 3 + k;
             let (wl, wr) = nb(&self.w, v);
@@ -345,15 +483,43 @@ impl Pipe {
         }
     }
 
+    /// 面の状態（再構成した原始変数と，その熱物性）．求まらなければセルの値（1 次）．
     #[inline]
-    fn face(&self, i: usize, side: f64) -> Prim {
+    fn face(&mut self, i: usize, side: f64) -> Side {
         let h = 0.5 * side * self.cfg.dx[i];
         let mut y = [0.0; NY];
         for k in 0..NY {
             y[k] = self.w[3 + k][i] + h * self.sl[3 + k][i];
         }
         let w = Prim { rho: self.w[0][i] + h * self.sl[0][i], u: self.w[1][i] + h * self.sl[1][i], p: self.w[2][i] + h * self.sl[2][i], y };
-        if w.rho > 0.0 && w.p > 0.0 { w } else { self.cell(i) }
+        if !(w.rho > 0.0 && w.p > 0.0) {
+            return self.cell_side(i);
+        }
+        if self.df_on {
+            let g = self.gstar[i];
+            return Side { w, e: w.p / ((g - 1.0) * w.rho) + self.e0star[i], a: (g * w.p / w.rho).sqrt() };
+        }
+        match &self.cfg.real {
+            None => {
+                let g = &self.cfg.gas;
+                Side { w, e: g.energy(w.rho, w.p), a: g.sound(w.rho, w.p) }
+            }
+            Some(rgas) => {
+                self.tstats.faces += 1;
+                let mut warm = self.warm[i];
+                // 初めの値は，セルの気体定数での $p/(\rho R)$（$R$ は温度にゆっくり変わるので，割線法が 2 回ほどで止まる）
+                match rgas.temperature_p(w.rho, w.p, &w.y, w.p / (w.rho * self.rg[i]), &mut warm) {
+                    Ok((t, pr)) => {
+                        if t <= rgas.t_lo {
+                            self.tstats.faces_direct += 1;
+                        }
+                        let gam = (pr.cv + pr.r) / pr.cv;
+                        Side { w, e: pr.e, a: (gam * w.p / w.rho).sqrt() }
+                    }
+                    Err(_) => self.cell_side(i),
+                }
+            }
+        }
     }
 
     fn end_flux(&mut self, left: bool) -> Result<Flux, Error> {
@@ -361,23 +527,41 @@ impl Pipe {
         // 管端の方程式に渡すのは，端のセルの値を面まで外挿した値（勾配は内側の 2 つの差を制限したもの）．正でなければセルの値
         let mut c = self.cell(i);
         let (i1, i2, h) = if left { (1, 2, -0.5 * self.cfg.dx[0]) } else { (self.n - 2, self.n - 3, 0.5 * self.cfg.dx[self.n - 1]) };
-        if self.n >= 3 {
-            let d1 = if left { 0.5 * (self.cfg.dx[0] + self.cfg.dx[1]) } else { 0.5 * (self.cfg.dx[i] + self.cfg.dx[i1]) };
-            let d2 = if left { 0.5 * (self.cfg.dx[1] + self.cfg.dx[2]) } else { 0.5 * (self.cfg.dx[i1] + self.cfg.dx[i2]) };
-            let ext = |v: usize| -> f64 {
-                let (w0, w1, w2) = (self.w[v][i], self.w[v][i1], self.w[v][i2]);
-                let (s1, s2) = if left { ((w1 - w0) / d1, (w2 - w1) / d2) } else { ((w0 - w1) / d1, (w1 - w2) / d2) };
-                w0 + h * limit(self.cfg.limiter, s1, s2)
-            };
-            let f = Prim { rho: ext(0), u: ext(1), p: ext(2), y: c.y };
-            if f.rho > 0.0 && f.p > 0.0 {
-                c = f;
-            }
+        let d1 = 0.5 * (self.cfg.dx[i] + self.cfg.dx[i1]);
+        let d2 = 0.5 * (self.cfg.dx[i1] + self.cfg.dx[i2]);
+        let ext = |v: usize| -> f64 {
+            let (w0, w1, w2) = (self.w[v][i], self.w[v][i1], self.w[v][i2]);
+            let (s1, s2) = if left { ((w1 - w0) / d1, (w2 - w1) / d2) } else { ((w0 - w1) / d1, (w1 - w2) / d2) };
+            w0 + h * limit(self.cfg.limiter, s1, s2)
+        };
+        let f = Prim { rho: ext(0), u: ext(1), p: ext(2), y: c.y };
+        if f.rho > 0.0 && f.p > 0.0 {
+            c = f;
         }
         if left {
             c.u = -c.u;
         }
-        let r = end::solve(&self.cfg.gas, &c, &ec, self.pb[slot]).map_err(|fail| Error::End { left, fail, time: self.t })?;
+        // Q-05：端のセルの凍結した比熱比と気体定数
+        let cg = Gas { gamma: self.gam[i], r: self.rg[i], mu: self.cfg.gas.mu, pr: self.cfg.gas.pr };
+        let ves = self.vessel[slot];
+        let real = self.cfg.real.as_ref();
+        let (y_i, r_i, warm0) = (c.y, self.rg[i], self.warm[i]);
+        let h_out = |rho: f64, p: f64| -> f64 {
+            match real {
+                None => cg.gamma / (cg.gamma - 1.0) * p / rho,
+                Some(rgas) => {
+                    let mut w = warm0;
+                    match rgas.temperature_p(rho, p, &y_i, p / (rho * r_i), &mut w) {
+                        Ok((_, pr)) => pr.e + p / rho,
+                        Err(_) => f64::NAN,
+                    }
+                }
+            }
+        };
+        let r = end::solve(&cg, &ves.gas, &c, &ec, self.pb[slot], h_out, ves.h).map_err(|fail| Error::End { left, fail, time: self.t })?;
+        if !r.flux.e.is_finite() {
+            return Err(Error::End { left, fail: EndFail::Vacuum, time: self.t });
+        }
         self.pb[slot] = r.p_b;
         let yb = if r.u_b > 0.0 { c.y } else { ec.y0 };
         self.bnd[slot] = Prim { rho: r.rho_b, u: if left { -r.u_b } else { r.u_b }, p: r.p_b, y: yb };
@@ -401,26 +585,51 @@ impl Pipe {
         Ok(f)
     }
 
-    /// 右辺 $dq/dt$ を `k` に書く（E-P01〜E-P04 と源の項）．
+    /// 右辺 $dq/dt$ を `k` に書く（E-P01〜E-P04 と源の項）．原始変数は求めてあること．
     fn rhs(&mut self) -> Result<(), Error> {
         let n = self.n;
-        self.primitives();
         self.f[0] = self.end_flux(true)?;
         self.f[n] = self.end_flux(false)?;
         self.slopes();
-        let g = self.cfg.gas;
+        let mut left = self.face(0, 1.0);
+        self.fe_l[0] = self.f[0].e;
+        self.fe_r[0] = self.f[0].e;
+        self.fe_l[n] = self.f[n].e;
+        self.fe_r[n] = self.f[n].e;
         for j in 1..n {
-            let l = self.face(j - 1, 1.0);
             let r = self.face(j, -1.0);
-            self.f[j] = hllc(&g, &l, &r); // E-P11
+            if self.df_on {
+                // 質量，運動量，成分の流束はエネルギーに依らないので 1 つ．エネルギーは，左右のセルそれぞれの凍結した式で求めた 2 つ
+                let fe = |g: f64, e0: f64, s: &Side| Side { e: s.w.p / ((g - 1.0) * s.w.rho) + e0, ..*s };
+                let (gl, el, gr, er) = (self.gstar[j - 1], self.e0star[j - 1], self.gstar[j], self.e0star[j]);
+                let fl = hllc(&fe(gl, el, &left), &fe(gl, el, &r));
+                let fr = hllc(&fe(gr, er, &left), &fe(gr, er, &r));
+                self.fe_l[j] = fl.e;
+                self.fe_r[j] = fr.e;
+                self.f[j] = fl;
+            } else {
+                self.f[j] = hllc(&left, &r); // E-P11
+                self.fe_l[j] = self.f[j].e;
+                self.fe_r[j] = self.f[j].e;
+            }
+            if j < n - 1 {
+                left = self.face(j, 1.0);
+            }
         }
         self.qwall = 0.0;
+        let base = self.cfg.gas;
         for i in 0..n {
             let (al, ar) = (self.cfg.area[i], self.cfg.area[i + 1]);
             let (fl, fr) = (self.f[i], self.f[i + 1]);
             let v = self.vol[i];
             let d = self.cfg.diam[i];
             let (rho, u, p) = (self.w[0][i], self.w[1][i], self.w[2][i]);
+            // 壁の式に使う，このセルの凍結した値
+            let (mu, pr) = match &self.cfg.real {
+                None => (base.mu, base.pr),
+                Some(rg) => (rg.mu, rg.pr),
+            };
+            let g = Gas { gamma: self.gam[i], r: self.rg[i], mu, pr };
             // E-P01：質量
             self.k[0][i] = -(ar * fr.m - al * fl.m) / v;
             // E-P02：運動量（断面積の項は静止を保つ形）．E-F03：摩擦
@@ -433,14 +642,13 @@ impl Pipe {
             let qw = match &self.cfg.heat {
                 Some(ht) => {
                     let h = wall::heat_coeff(&g, self.cfg.friction.as_ref(), ht, rho, u, d);
-                    let t = g.temperature(g.energy(rho, p));
-                    wall::heat_flux(h, ht.tw, t)
+                    wall::heat_flux(h, ht.tw, self.temp[i])
                 }
                 None => 0.0,
             };
-            self.k[2][i] = -(ar * fr.e - al * fl.e) / v + 4.0 / d * qw;
+            self.k[2][i] = -(ar * self.fe_l[i + 1] - al * self.fe_r[i]) / v + 4.0 / d * qw;
             self.qwall += 4.0 / d * qw * v;
-            // E-P04：成分（段階 1a では反応なし）
+            // E-P04：成分（段階 1a，1b では反応なし．$\dot\omega_k = 0$）
             for k in 0..NY {
                 self.k[3 + k][i] = -(ar * fr.y[k] - al * fl.y[k]) / v;
             }
@@ -448,25 +656,13 @@ impl Pipe {
         Ok(())
     }
 
-    fn valid(&self) -> Result<(), usize> {
-        let g = self.cfg.gas;
-        for i in 0..self.n {
-            let rho = self.q[0][i];
-            let u = self.q[1][i] / rho;
-            let p = g.pressure(rho, self.q[2][i] / rho - 0.5 * u * u);
-            let ok = rho > 0.0 && p > 0.0 && rho.is_finite() && p.is_finite() && (0..NY).all(|k| self.q[3 + k][i].is_finite());
-            if !ok {
-                return Err(i);
-            }
-        }
-        Ok(())
-    }
-
     fn fail(&mut self, e: Error) -> Error {
+        self.df_on = false;
         for v in 0..NV {
             self.q[v].copy_from_slice(&self.q0[v]);
         }
         self.inflow = self.inflow0;
+        let _ = self.primitives();
         self.stopped = Some(e);
         e
     }
@@ -480,9 +676,20 @@ impl Pipe {
         for v in 0..NV {
             self.q0[v].copy_from_slice(&self.q[v]);
         }
-        self.primitives();
+        if let Err(cell) = self.primitives() {
+            return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
+        }
         let dt = self.dt().min(dt_max);
         self.inflow0 = self.inflow;
+        let df = self.cfg.double_flux && self.cfg.real.is_some();
+        if df {
+            for i in 0..self.n {
+                let (rho, p) = (self.w[0][i], self.w[2][i]);
+                self.gstar[i] = self.gam[i];
+                self.e0star[i] = self.ecell[i] - p / ((self.gam[i] - 1.0) * rho);
+            }
+            self.df_on = true;
+        }
         let coef = [(0.0, 1.0, 1.0 / 6.0), (0.75, 0.25, 1.0 / 6.0), (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)];
         for &(a, b, wgt) in &coef {
             if let Err(e) = self.rhs() {
@@ -501,9 +708,30 @@ impl Pipe {
                     q[i] = a * q0[i] + b * (q[i] + dt * k[i]);
                 }
             }
-            if let Err(cell) = self.valid() {
-                let e = Error::NonPhysical { cell, time: self.t };
-                return Err(self.fail(e));
+            // 段の後の状態の原始変数（次の段の右辺にも使う）．求まらなければ止める
+            if let Err(cell) = self.primitives() {
+                self.df_on = false;
+                return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
+            }
+        }
+        if df {
+            // double-flux：凍結した式で求めた圧力を保ち，6 成分の式の内部エネルギーに戻す（エネルギーは厳密には保存しない）
+            self.df_on = false;
+            if let Some(rgas) = self.cfg.real.clone() {
+                for i in 0..self.n {
+                    let (rho, u, p) = (self.w[0][i], self.w[1][i], self.w[2][i]);
+                    let mut y = [0.0; NY];
+                    for k in 0..NY {
+                        y[k] = self.w[3 + k][i];
+                    }
+                    let Ok((t, pr)) = rgas.temperature_p(rho, p, &y, self.temp[i], &mut self.warm[i]) else {
+                        return Err(self.fail(Error::NonPhysical { cell: i, time: self.t }));
+                    };
+                    self.temp[i] = t;
+                    let new = rho * (pr.e + 0.5 * u * u);
+                    self.df_energy += (new - self.q[2][i]) * self.vol[i];
+                    self.q[2][i] = new;
+                }
             }
         }
         self.t += dt;

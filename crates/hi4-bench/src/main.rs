@@ -1,13 +1,38 @@
-//! 速さの測定（S-01 の「測ること」）：管 1 本，セル 750 個，1 万ステップ．
+//! 速さの測定（S-01，S-03 の「測ること」）：管 1 本，セル 750 個．
+//! 使い方：hi4-bench [セルの数 750] [ステップの数 10000] [mode 0〜4．省くと全部]
 use std::time::Instant;
 
 fn main() {
-    let n: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(750);
-    let steps: u32 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(10_000);
-    let _ = hi4_wasm::hi4_bench_pipe(n as u32, 200); // 温める
-    let t0 = Instant::now();
-    let t = hi4_wasm::hi4_bench_pipe(n as u32, steps);
-    let s = t0.elapsed().as_secs_f64();
-    let ns = s * 1e9 / (n as f64 * steps as f64 * 3.0);
-    println!("native: cells={n} steps={steps} time={s:.3}s sim_t={t:.6e}s ns_per_cell_stage={ns:.1}");
+    let a: Vec<String> = std::env::args().collect();
+    let n: usize = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(750);
+    let steps: u32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(10_000);
+    let modes: Vec<u32> = match a.get(3).and_then(|s| s.parse().ok()) {
+        Some(m) => vec![m],
+        None => vec![0, 1, 2, 3, 4],
+    };
+    let names = ["比熱が一定の空気", "6 成分の空気 300 K", "既燃ガス 1150 K", "既燃ガス 2000 K", "新気と既燃ガスの境目"];
+    for m in modes {
+        let st = if m == 0 { steps } else { steps / 5 };
+        let _ = hi4_wasm::hi4_bench_pipe_mode(n as u32, 20, m);
+        let mut p = hi4_wasm::bench_pipe_mode(n, m);
+        if let Some(g) = &p.config().real {
+            g.take_counts();
+        }
+        let t0 = Instant::now();
+        let t = hi4_wasm::run(&mut p, st);
+        let s = t0.elapsed().as_secs_f64();
+        if let Some(g) = &p.config().real {
+            let c = g.take_counts();
+            let cs = n as f64 * st as f64 * 3.0;
+            println!(
+                "  1 セル 1 段あたり：組成 低温 {:.2}，間 {:.2}，高温 {:.2} 回．平衡 1 回あたりの Newton {:.2} 回",
+                c.low as f64 / cs,
+                c.mid as f64 / cs,
+                c.high as f64 / cs,
+                c.newton as f64 / (c.mid + c.high).max(1) as f64
+            );
+        }
+        let ns = s * 1e9 / (n as f64 * st as f64 * 3.0);
+        println!("native mode={m}（{}）: cells={n} steps={st} time={s:.3}s sim_t={t:.6e}s ns_per_cell_stage={ns:.1}", names[m as usize]);
+    }
 }

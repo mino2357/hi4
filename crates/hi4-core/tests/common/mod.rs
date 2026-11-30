@@ -41,12 +41,17 @@ pub fn air() -> Gas {
     Gas::air()
 }
 
-pub fn y_air() -> [f64; 4] {
-    [1.0, 0.0, 0.0, 0.0]
+pub fn y_air() -> [f64; 6] {
+    hi4_core::Y_AIR
+}
+
+/// 既燃ガス（空気由来）だけの組成（段階 1a では受け身の印）．
+pub fn y_burned_air() -> [f64; 6] {
+    [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
 }
 
 /// 一様な管を，位置の関数 $(\rho, u, p)$ で初めの状態にして作る．
-pub fn pipe_with(mut cfg: PipeConfig, f: impl Fn(f64) -> (f64, f64, f64, [f64; 4])) -> Pipe {
+pub fn pipe_with(mut cfg: PipeConfig, f: impl Fn(f64) -> (f64, f64, f64, [f64; 6])) -> Pipe {
     // 比べるために，環境変数で制限関数を替えられる（既定は設定のまま）
     match std::env::var("HI4_LIMITER").as_deref() {
         Ok("va") => cfg.limiter = hi4_core::Limiter::VanAlbada,

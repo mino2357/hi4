@@ -101,7 +101,7 @@ fn shock_tube(n: usize, y_split: bool) -> Pipe {
         if x < 0.5 {
             (rho_of(pl, tl), 0.0, pl, y_air())
         } else {
-            (rho_of(pr, tr), 0.0, pr, if y_split { [0.0, 0.0, 1.0, 0.0] } else { y_air() })
+            (rho_of(pr, tr), 0.0, pr, if y_split { y_burned_air() } else { y_air() })
         }
     })
 }
@@ -423,10 +423,10 @@ fn k34_e_e06_limits() {
     let g = air();
     for u in [-50.0, 0.0, 80.0] {
         let c = Prim { rho: 1.1, u, p: 1.1e5, y: y_air() };
-        let r = end::solve(&g, &c, &EndConfig::closed(), c.p).unwrap();
+        let r = end::solve_ideal(&g, &c, &EndConfig::closed(), c.p).unwrap();
         assert_eq!(r.u_b, 0.0, "K-34：閉端で u_b = {}", r.u_b);
         let e = vessel(1.0, 1.0e5, T_ATM);
-        let r = end::solve(&g, &Prim { rho: 1.3, u: 40.0, p: 1.08e5, y: y_air() }, &e, 1.0e5).unwrap();
+        let r = end::solve_ideal(&g, &Prim { rho: 1.3, u: 40.0, p: 1.08e5, y: y_air() }, &e, 1.0e5).unwrap();
         if r.u_b > 0.0 && r.u_b < g.sound(r.rho_b, r.p_b) {
             judge_a("K-34 開放端の流出の p_b = p_0", r.p_b - e.p0, 40.0, e.p0);
         }
@@ -444,7 +444,7 @@ fn k35_e_e02_e_e07_robust() {
     while p.time() < 4.0 * period {
         let s = (std::f64::consts::PI * p.time() / period).sin().abs();
         let back = if p.time() < 2.0 * period { 3.0 * P_ATM } else { 0.4 * P_ATM };
-        p.set_input(vessel(s, back, 600.0), vessel(1.0 - 0.8 * s, P_ATM, T_ATM));
+        p.set_input(vessel(s, back, 600.0), vessel(1.0 - 0.8 * s, P_ATM, T_ATM)).unwrap();
         p.step_once(f64::INFINITY).expect("K-35：管端の方程式が求まらなかった");
     }
     let st = p.end_stats();
@@ -667,7 +667,7 @@ fn k43_k44_e_p08_species_bounds() {
             for y in w.y {
                 assert!((-1e-15..=1.0 + 1e-15).contains(&y), "K-43：Y = {y}");
             }
-            worst = worst.max((w.y.iter().sum::<f64>() - 1.0).abs());
+            worst = worst.max((w.y[..4].iter().sum::<f64>() - 1.0).abs());
         }
     }
     judge_a("K-44 成分の和", worst, 16.0, 1.0);
@@ -686,7 +686,7 @@ fn k45_k46_e_p11_contact() {
     cfg.left = EndConfig { psi: 1.0, p0: p0 * (t0 / tin).powf(3.5), t0, y0: y_air() };
     cfg.right = vessel(1.0, p0, 1000.0);
     let mut p = pipe_with(cfg, |x| {
-        if x < 0.25 { (rho_of(p0, tin), u0, p0, y_air()) } else { (rho_of(p0, 1000.0), u0, p0, [0.0, 0.0, 1.0, 0.0]) }
+        if x < 0.25 { (rho_of(p0, tin), u0, p0, y_air()) } else { (rho_of(p0, 1000.0), u0, p0, y_burned_air()) }
     });
     p.step(0.5 / u0).unwrap();
     let (mut dp, mut du) = (0.0_f64, 0.0_f64);
