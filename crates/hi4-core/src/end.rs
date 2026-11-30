@@ -172,6 +172,23 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
     if !(c.rho.is_finite() && c.u.is_finite() && c.p.is_finite() && e.psi.is_finite() && e.p0.is_finite() && e.t0.is_finite() && h_in.is_finite()) {
         return Err(EndFail::Invalid);
     }
+    // 超音速の流出（管端の前提．外部のレビュー 3 の P0-3-2）：特性曲線がすべて管から出ていき，絞りがその質量流束を通せ，
+    // 容器の圧力が垂直衝撃波の後の圧力以下（衝撃波が管の中へ戻らない）なら，管端の状態は端のセルの状態そのもの
+    let ac = gas.sound(c.rho, c.p);
+    if e.psi > 0.0 && c.u >= ac {
+        let (g, mach) = (gas.gamma, c.u / ac);
+        let p2 = c.p * (1.0 + 2.0 * g / (g + 1.0) * (mach * mach - 1.0));
+        let cap = throat(gas, gv, &EndConfig { p0: 0.0, ..*e }, c.rho, c.u, c.p, true);
+        if c.rho * c.u <= cap && e.p0 <= p2 {
+            let m = c.rho * c.u;
+            let mut fy = [0.0; NY];
+            for k in 0..NY {
+                fy[k] = m * c.y[k];
+            }
+            let h = h_out(c.rho, c.p) + 0.5 * c.u * c.u;
+            return Ok(EndState { rho_b: c.rho, u_b: c.u, p_b: c.p, flux: Flux { m, mom: m * c.u + c.p, e: m * h, y: fy }, iters: 0, p_star: c.p, at_edge: false });
+        }
+    }
     let ps = rest_pressure(gas, c)?;
     let mut at_edge = false;
     let (p_b, iters) = if e.psi <= 0.0 || ps == e.p0 {

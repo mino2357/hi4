@@ -408,7 +408,7 @@ fn measure_q05_frozen_gamma() {
                     let (_, pr) = g.temperature_p(rho, p, &yc, p / (rho * rc), &mut Warm::default()).unwrap();
                     pr.e + p / rho
                 };
-                let gas = |gamma: f64, r: f64| hi4_core::Gas { gamma, r, mu: g.mu, pr: g.pr };
+                let gas = |gamma: f64, r: f64| hi4_core::Gas { gamma, r, mu: g.mu_ref, pr: g.pr };
                 let a = end::solve(&gas(gc, rc), &gas(gv, rv), &c, &e, pc, h_out, hv).unwrap();
                 let ga = 0.5 * (gc + gv);
                 let m = end::solve(&gas(ga, rc), &gas(ga, rv), &c, &e, pc, h_out, hv).unwrap();

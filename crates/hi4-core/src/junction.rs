@@ -96,6 +96,8 @@ struct Eval {
     gamma: f64,
     r: f64,
     inner: u32,
+    /// 出る枝のどれかで，容器の圧力が正でいられる範囲に根が無く，流量を限界に置いた（試しの p_J が解から遠いときに起きる．解でそうなら誤り）
+    limited: bool,
 }
 
 const MAX_IT: u32 = 200;
@@ -219,6 +221,10 @@ impl Junction {
                 side = -1;
             }
         };
+        if best.limited {
+            // 解そのものが，出る枝の容器の圧力が正でいられる限界に当たった
+            return Err(Error::Junction("合流部の出る枝の容器の圧力が，解で正にならない"));
+        }
         // 残差は，出る枝の流束を同じ比で縮めて 0 にする（出る流量の和が 0 なら縮めない）
         let mut res = best.res;
         let (mut m_in, mut m_out) = (0.0, 0.0);
@@ -271,7 +277,7 @@ impl Junction {
     /// ある $p_J$ での $\sum_j \dot m_j$（S-06 の手順 3 の 2）．
     fn eval(&mut self, p: f64, pipes: &[Pipe], gas: &Gas, real: &Option<RealGas>) -> Result<Eval, Error> {
         let nb = self.branches.len();
-        let mut ev = Eval { s: 0.0, abs: 0.0, res: [None; MAX_BRANCH], m: [0.0; MAX_BRANCH], h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, inner: 0 };
+        let mut ev = Eval { s: 0.0, abs: 0.0, res: [None; MAX_BRANCH], m: [0.0; MAX_BRANCH], h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, inner: 0, limited: false };
         let area = |b: &Branch| pipes[b.pipe].end_flux_value(b.left).1;
         let mdot = |b: &Branch, r: &EndResult| if b.left { -area(b) * r.flux.m } else { area(b) * r.flux.m };
         // 1．静圧 p の容器として解く．入る枝が決まる
@@ -335,7 +341,7 @@ impl Junction {
                     }
                     let k = 1.0 + r * r - 2.0 * r * (cth * (std::f64::consts::PI - th)).cos();
                     let dp0 = k * dyn_[i]; // E-J02
-                    s += ev.m[i] * (dyn_[i] - dp0).max(0.0); // E-J05
+                    s += ev.m[i] * (dyn_[i] - dp0); // E-J05（損失係数が 1 を超える損失もそのまま入れる．下限を置かない）
                 }
                 s / m_in
             };
@@ -351,20 +357,43 @@ impl Junction {
                 ev.res[j] = Some(r0);
                 continue;
             }
-            let (mlo, rlo) = solve_at(p + d_max)?;
-            // g(m) = m − m_end(p + D(m))：g(mlo) ≤ 0，g(0) = −m0 > 0
+            // 区間の下端：m_end(p + D_max)（D ≤ D_max なので，根はこれと 0 の間）．下端で容器の圧力 p + D(m) が正でなければ，
+            // 正になる所まで 0 の側へ二分で縮める（m = 0 では D = 0 で正．利用者の指摘：下端の評価だけで誤って止めない）
+            let (mut a, _) = solve_at(p + d_max)?;
+            let mut shrunk = false;
+            if p + d_of(a) <= 0.0 {
+                shrunk = true;
+                let (mut bad, mut good) = (a, 0.0_f64);
+                for _ in 0..80 {
+                    let mid = 0.5 * (bad + good);
+                    if p + d_of(mid) > 0.0 { good = mid } else { bad = mid }
+                }
+                a = good;
+                if p + d_of(a) <= 0.0 || (p + d_of(a)).is_nan() {
+                    return Err(Error::Junction("合流部の出る枝の容器の圧力が正にならない"));
+                }
+            }
+            // g(m) = m − m_end(p + D(m))：g(a) ≤ 0，g(0) = −m0 > 0（g は m について増える）
             let g = |m: f64| -> Result<(f64, f64, EndResult), Error> {
                 let (me, r) = solve_at(p + d_of(m))?;
                 Ok((m - me, me, r))
             };
-            let (mut a, mut ga) = (mlo, g(mlo)?.0);
-            let (mut c, mut gc) = (0.0, -m0);
-            if ga >= 0.0 {
-                // D(mlo) = D_max のとき，mlo が根
-                ev.m[j] = mlo;
-                ev.res[j] = Some(rlo);
+            let (ga0, me_a, ra) = g(a)?;
+            if ga0 > 0.0 && shrunk {
+                // この p_J では，容器の圧力が正でいられる範囲に根が無い：流量を限界に置いて和を求め，外側の挟み込みは続ける
+                ev.m[j] = a;
+                ev.res[j] = Some(ra);
+                ev.limited = true;
                 continue;
             }
+            if ga0 >= 0.0 {
+                // 縮めていない下端（D(a) = D_max の丸めの範囲）が根
+                ev.m[j] = me_a;
+                ev.res[j] = Some(ra);
+                continue;
+            }
+            let mut ga = ga0;
+            let (mut c, mut gc) = (0.0, -m0);
             let mut it = 0;
             let mut side = 0i32;
             let best = loop {

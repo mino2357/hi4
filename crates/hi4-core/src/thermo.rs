@@ -155,8 +155,10 @@ pub struct RealGas {
     /// 低温の代数の解と，高温の平衡の解を切り替える区間 [K]
     pub t_lo: f64,
     pub t_hi: f64,
-    /// 粘性係数，Prandtl 数（壁の式）
-    pub mu: f64,
+    /// 粘性係数の Sutherland の式の定数（E-F06）：基準の粘性係数 [Pa·s]，基準の温度 [K]，Sutherland の定数 [K]．Prandtl 数（壁の式）
+    pub mu_ref: f64,
+    pub t_mu: f64,
+    pub s_mu: f64,
     pub pr: f64,
     mw: [f64; NS],
     /// 数えた回数（S-03 の測ること 2）
@@ -234,12 +236,18 @@ impl RealGas {
         let d = h_rt(&fuel, 999.999_999_9) * 999.999_999_9 - (h_rt(&[fuel[1], fuel[1]], 1000.0) * 1000.0);
         fuel[1][5] += d;
         let m_a = (2.0 * M_O + 3.76 * 2.0 * M_N) / 4.76;
-        RealGas { fuel, m_f, n_c, y_hc, m_a, t_lo: 1200.0, t_hi: 1600.0, mu: 1.8e-5, pr: 0.71, mw, count: Default::default() }
+        RealGas { fuel, m_f, n_c, y_hc, m_a, t_lo: 1200.0, t_hi: 1600.0, mu_ref: 1.716e-5, t_mu: 273.15, s_mu: 110.4, pr: 0.71, mw, count: Default::default() }
     }
 
     /// 数えた回数を返して 0 に戻す．
     pub fn take_counts(&self) -> Counts {
         self.count.take()
+    }
+
+    /// E-F06：粘性係数（Sutherland の式．空気の定数を既燃ガスにも使う）．
+    #[inline]
+    pub fn viscosity(&self, t: f64) -> f64 {
+        self.mu_ref * (t / self.t_mu).powf(1.5) * (self.t_mu + self.s_mu) / (t + self.s_mu) // E-F06
     }
 
     /// 空気の気体定数（K-41）．

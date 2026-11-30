@@ -253,7 +253,7 @@ fn vessel_of(cfg: &PipeConfig, e: &EndConfig) -> Result<Vessel, Error> {
                 rho = e.p0 / (pr.r * e.t0);
                 pr = rg.props(e.t0, rho, &e.y0, &mut w).map_err(|_| Error::Config("容器の熱物性が求まらない"))?;
             }
-            Ok(Vessel { gas: Gas { gamma: (pr.cv + pr.r) / pr.cv, r: pr.r, mu: rg.mu, pr: rg.pr }, h: pr.e + pr.r * e.t0 })
+            Ok(Vessel { gas: Gas { gamma: (pr.cv + pr.r) / pr.cv, r: pr.r, mu: rg.viscosity(e.t0), pr: rg.pr }, h: pr.e + pr.r * e.t0 })
         }
     }
 }
@@ -320,7 +320,7 @@ impl Pipe {
                 // 時定数が刻みの 10 倍より短い壁は受け付けない（層流の熱伝達率と，初めの状態の CFL の刻みで見る）
                 let (mu, pr, cp) = match &cfg.real {
                     None => (cfg.gas.mu, cfg.gas.pr, cfg.gas.cp()),
-                    Some(rg) => (rg.mu, rg.pr, 3.5 * rg.r_air()),
+                    Some(rg) => (rg.viscosity(init[i].p / (init[i].rho * rg.r_air())), rg.pr, 3.5 * rg.r_air()),
                 };
                 let h = ht.kh * 3.66 * cp * mu / (pr * d);
                 let w = &init[i];
@@ -781,9 +781,10 @@ impl Pipe {
             let d = self.cfg.diam[i];
             let (rho, u, p) = (self.w[0][i], self.w[1][i], self.w[2][i]);
             // 壁の式に使う，このセルの凍結した値
+            // 粘性係数：検証用の気体は一定（E-F07），6 成分の気体はセルの温度の Sutherland の式（E-F06）
             let (mu, pr) = match &self.cfg.real {
-                None => (base.mu, base.pr),
-                Some(rg) => (rg.mu, rg.pr),
+                None => (base.mu, base.pr), // E-F07
+                Some(rg) => (rg.viscosity(self.temp[i]), rg.pr),
             };
             let g = Gas { gamma: self.gam[i], r: self.rg[i], mu, pr };
             // E-P01：質量

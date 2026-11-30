@@ -138,3 +138,97 @@ fn k58_e_u01_rejected_settings() {
     let r = System::new(vec![(c2, rest(10, P_ATM, T_ATM))], vec![], vec![[Link::Fixed(EndConfig::closed()), Link::Fixed(EndConfig::closed())]]);
     assert!(matches!(r, Err(SystemError::Config(_))));
 }
+
+/// K-141（P1-4-1）：摩擦のせん断応力と熱伝達率が Reynolds 数について連続（混ぜる区間の端 2100，4000 で両側の差が丸めの上界以下）．
+/// 1000〜6000 を 0.1 % 刻みでたどっても，隣どうしの変化が 1 % を超えない（直す前は 2300 で 64 % 飛んだ）．
+#[test]
+fn k141_e_f02_e_f03_e_f04_transition_continuity() {
+    use hi4_core::wall::{heat_coeff, reynolds, shear, Friction};
+    let g = air();
+    let (rho, d) = (1.2, 0.02);
+    let fr = Friction { kf: 1.0, f_re: 16.0 };
+    let ht = Heat { kh: 1.0, tw: 0.0 };
+    let u_of = |re: f64| re * g.mu / (rho * d);
+    for re in [2100.0, 4000.0] {
+        let (u1, u2) = (u_of(re) * (1.0 - 1e-13), u_of(re) * (1.0 + 1e-13));
+        assert!(reynolds(&g, rho, u1, d) < re + 1e-6 && reynolds(&g, rho, u2, d) > re - 1e-6);
+        let (t1, t2) = (shear(&g, &fr, rho, u1, d), shear(&g, &fr, rho, u2, d));
+        judge_a(&format!("K-141 せん断応力（Re {re}）"), t2 - t1, 100.0, t1.abs() * 1e3);
+        let (h1, h2) = (heat_coeff(&g, Some(&fr), &ht, rho, u1, d), heat_coeff(&g, Some(&fr), &ht, rho, u2, d));
+        judge_a(&format!("K-141 熱伝達率（Re {re}）"), h2 - h1, 100.0, h1 * 1e3);
+    }
+    let (mut jt, mut jh) = (0.0_f64, 0.0_f64);
+    let mut re = 1000.0;
+    let (mut pt, mut ph) = (shear(&g, &fr, rho, u_of(re), d) / u_of(re).powi(2), heat_coeff(&g, Some(&fr), &ht, rho, u_of(re), d));
+    while re < 6000.0 {
+        re *= 1.001;
+        let (t, h) = (shear(&g, &fr, rho, u_of(re), d) / u_of(re).powi(2), heat_coeff(&g, Some(&fr), &ht, rho, u_of(re), d));
+        jt = jt.max((t / pt - 1.0).abs());
+        jh = jh.max((h / ph - 1.0).abs());
+        (pt, ph) = (t, h);
+    }
+    println!("K-141：Re 1000〜6000 の 0.1 % 刻みで，隣どうしの変化の最大：摩擦係数 {jt:.3e}，熱伝達率 {jh:.3e}");
+    assert!(jt < 0.01 && jh < 0.01, "K-141：遷移で飛ぶ（{jt}，{jh}）");
+}
+
+/// K-34（P0-3-2）：超音速の流出（M 1.5）．容器の圧力が低く絞りが通せるなら，管端の状態は端のセルの状態そのもの．
+/// 容器の圧力が垂直衝撃波の後の圧力を超えるか，絞りが通せないなら，端のセルの状態にしない（衝撃波の側で解く）．
+#[test]
+fn k34_e_e02_supersonic_outflow() {
+    let g = air();
+    let (p, t) = (1e5, 300.0);
+    let rho = p / (287.0 * t);
+    let a = g.sound(rho, p);
+    let c = Prim { rho, u: 1.5 * a, p, y: y_air() };
+    let p2 = p * (1.0 + 2.0 * 1.4 / 2.4 * (2.25 - 1.0));
+    let ves = |psi: f64, p0: f64| EndConfig { psi, p0, t0: 300.0, y0: y_air() };
+    let r = end::solve_ideal(&g, &c, &ves(1.0, 0.5 * p), p).unwrap();
+    assert!(r.p_b == c.p && r.u_b == c.u && r.rho_b == c.rho, "超音速の流出で端のセルの状態にならない：{r:?}");
+    judge_a("K-34 超音速の流出の質量流束", r.flux.m - c.rho * c.u, 10.0, c.rho * c.u);
+    let r2 = end::solve_ideal(&g, &c, &ves(1.0, 1.06 * p2), p).unwrap();
+    println!("K-34：p0 = 1.06 p2（{:.4e} Pa）で p_b = {:.4e}，u_b = {:.2}（端のセル {:.2}）", 1.06 * p2, r2.p_b, r2.u_b, c.u);
+    assert!(r2.p_b > c.p && r2.u_b < c.u, "背圧が高いのに端のセルの状態のまま");
+    let r3 = end::solve_ideal(&g, &c, &ves(0.3, 0.5 * p), p).unwrap();
+    assert!(r3.p_b != c.p, "絞りが通せないのに端のセルの状態のまま");
+}
+
+/// 保存（P0-2-1）：損失係数が 1 を超える合流部（2 本の細い管が直角に入り，1 本の太い管へ出る．r = |u_出|/|u_入| > 1）．
+/// 下限を外しても解けて，合流部の質量の釣り合い（入る流量の和 = 出る流量）が丸めの範囲で保たれ，出る枝のよどみ圧が合流部の静圧を下回る（K > 1 の損失が入る）．
+#[test]
+fn conservation_junction_loss_above_dynamic() {
+    let n = 40;
+    let src = Link::Fixed(EndConfig { psi: 1.0, p0: 1.4 * P_ATM, t0: T_ATM, y0: y_air() });
+    let out = Link::Fixed(EndConfig { psi: 1.0, p0: P_ATM, t0: T_ATM, y0: y_air() });
+    let thin = || PipeConfig::uniform(air(), n, 0.5, 0.04);
+    let mut s = System::with_junctions(
+        vec![(thin(), rest(n, P_ATM, T_ATM)), (thin(), rest(n, P_ATM, T_ATM)), (PipeConfig::uniform(air(), n, 0.5, 0.045), rest(n, P_ATM, T_ATM))],
+        vec![],
+        vec![JunctionConfig::new("集合部")],
+        vec![[src, Link::Junction { index: 0, phi: PI / 2.0 }], [src, Link::Junction { index: 0, phi: -PI / 2.0 }], [Link::Junction { index: 0, phi: 0.0 }, out]],
+    )
+    .unwrap();
+    let mut worst = 0.0_f64;
+    while s.time() < 0.05 {
+        s.step_once(f64::INFINITY).expect("損失係数が 1 を超える合流部で止まった");
+        let md = |k: usize, left: bool| {
+            let (f, a) = s.pipe(k).end_flux_value(left);
+            if left { -a * f.m } else { a * f.m }
+        };
+        let (m0, m1, m2) = (md(0, false), md(1, false), md(2, true));
+        worst = worst.max((m0 + m1 + m2).abs() / (m0.abs() + m1.abs() + m2.abs()).max(1e-300));
+    }
+    // 定常に近い終わりで，出る枝のよどみ圧の不足 (p_J − p0_出) を，入る枝の動圧で割る（K − 1 の大きさ．下限 0 なら 0 以下）
+    let bi = s.pipe(0).boundary(false);
+    let bo = s.pipe(2).boundary(true);
+    let dyn_in = 0.5 * bi.rho * bi.u * bi.u;
+    let p0_out = bo.p + 0.5 * bo.rho * bo.u * bo.u;
+    let deficit = (s.junction_state(0).0 - p0_out) / dyn_in;
+    let r = {
+        let (a_in, a_out) = (0.25 * PI * 0.04 * 0.04, 0.25 * PI * 0.045 * 0.045);
+        2.0 * a_in / a_out
+    };
+    let k = 1.0 + r * r - 2.0 * r * (0.75 * (PI - PI / 2.0)).cos();
+    println!("集合部：流速の比 r の目安 {r:.3}（K の目安 {k:.3}），合流部の質量の釣り合いの相対の最大 {worst:.3e}，よどみ圧の不足 / 入る動圧 {deficit:.4}，ステップ {}", s.steps());
+    assert!(worst < 1e-12, "合流部の質量の釣り合いが崩れる：{worst}");
+    assert!(deficit > 0.5, "損失係数が 1 を超える損失が入っていない（不足 / 動圧 {deficit}）");
+}
