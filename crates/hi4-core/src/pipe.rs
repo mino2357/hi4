@@ -13,6 +13,10 @@ use crate::{NB, NY};
 const NV: usize = 3 + NY;
 
 /// SSP-RK3 の段の係数 $(a, b, w)$：$q \leftarrow a\,q^n + b\,(q + \Delta t\,k)$，$w$ は管端の流束の積算の重み．
+/// 管の中で受け付ける，隣の面の断面積の比の上限（S-07 の手順 2）．
+pub const MAX_AREA_RATIO: f64 = 1.2;
+
+/// SSP-RK3 の段の係数（下）．
 pub const SSP_RK3: [(f64, f64, f64); 3] = [(0.0, 1.0, 1.0 / 6.0), (0.75, 0.25, 1.0 / 6.0), (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)];
 
 /// 管の設定．
@@ -251,6 +255,16 @@ impl Pipe {
         }
         if !(cfg.cfl > 0.0 && cfg.cfl <= 1.0) {
             return Err(Error::Config("CFL 数は 0 より大きく 1 以下"));
+        }
+        // 管の中の断面積の変化はなめらかなものだけ（隣の面の比 1.2 以下．急な変化は合流部か容積でつなぐ．S-07 の手順 2）
+        for j in 0..n {
+            let (a, b) = (cfg.area[j], cfg.area[j + 1]);
+            if !(a > 0.0 && b > 0.0) {
+                return Err(Error::Config("面の断面積は正"));
+            }
+            if a.max(b) > MAX_AREA_RATIO * a.min(b) {
+                return Err(Error::Config("隣の面の断面積の比が 1.2 を超える（急な変化は，管を分けて合流部か容積でつなぐ）"));
+            }
         }
         // E-P01：セルの体積
         let vol: Vec<f64> = (0..n).map(|i| 0.5 * cfg.dx[i] * (cfg.area[i] + cfg.area[i + 1])).collect();

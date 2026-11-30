@@ -50,80 +50,6 @@ fn k56_e_f02_e_f03_monolith_loss() {
     judge_b("K-56 担体の圧力損失（Mach の列）", r.map(|x| x.0), 1.0, 1e-12);
 }
 
-/// K-57 の 1 回：膨張室（断面積の比 `m`，長さ kL_c = `klc`）を通った正弦波の列の振幅（入射の振幅で割った値）．
-fn transmitted(m: f64, klc: f64, cpl: usize) -> f64 {
-    let lam = 0.8;
-    let k = 2.0 * PI / lam;
-    let lc = klc / k;
-    let dx = lam / cpl as f64;
-    let (l_up, l_dn) = (7.0 * lam, 7.0 * lam);
-    let n_up = (l_up / dx).round() as usize;
-    let n_c = (lc / dx).round() as usize;
-    let n = n_up + n_c + (l_dn / dx).round() as usize;
-    let d = 0.05;
-    let mut cfg = PipeConfig::uniform(Gas::air(), n, n as f64 * dx, d);
-    let a0 = 0.25 * PI * d * d;
-    // 面 j（x = j dx）の断面積：L_up ≤ x < L_up + L_c で m 倍（段の台形のセルを両端で 1 つずつ同じ向きに置き，室の長さを保つ）
-    for j in 0..=n {
-        cfg.area[j] = if j >= n_up && j < n_up + n_c { m * a0 } else { a0 };
-    }
-    for i in 0..n {
-        cfg.diam[i] = d * (0.5 * (cfg.area[i] + cfg.area[i + 1]) / a0).sqrt();
-    }
-    let (rho0, a) = (P_ATM / (R * T_ATM), (G * R * T_ATM).sqrt());
-    let eps = 1e-4;
-    let env = |x: f64| -> f64 {
-        // 0.5λ〜6.5λ の列．両端の 1 波長は余弦でなめらかに立ち上げる
-        let s = x / lam;
-        if !(0.5..=6.5).contains(&s) {
-            0.0
-        } else if s < 1.5 {
-            0.5 * (1.0 - (PI * (s - 0.5)).cos())
-        } else if s > 5.5 {
-            0.5 * (1.0 - (PI * (6.5 - s)).cos())
-        } else {
-            1.0
-        }
-    };
-    let init: Vec<Prim> = (0..n)
-        .map(|i| {
-            let x = (i as f64 + 0.5) * dx;
-            let dp = eps * P_ATM * env(x) * (k * x).sin();
-            Prim { rho: rho0 * (1.0 + dp / P_ATM).powf(1.0 / G), u: dp / (rho0 * a), p: P_ATM + dp, y: y_air() }
-        })
-        .collect();
-    let mut p = Pipe::new(cfg, &init).unwrap();
-    p.step((7.0 * lam + lc) / a).unwrap();
-    let mut out = vec![Prim::default(); n];
-    p.snapshot(&mut out).unwrap();
-    // 列の中央（3.5λ の位置が下流の 3.5λ に来る）の前後 1 波長の最大
-    let c = l_up + lc + 3.5 * lam;
-    let mut amp = 0.0_f64;
-    for (i, w) in out.iter().enumerate() {
-        let x = (i as f64 + 0.5) * dx;
-        if (x - c).abs() <= lam {
-            amp = amp.max((w.p - P_ATM).abs());
-        }
-    }
-    amp / (eps * P_ATM)
-}
-
-/// K-57：膨張室の透過損失 $10\log_{10}[1 + \tfrac14(m - 1/m)^2\sin^2(kL_c)]$ に，透過の振幅の比が次数 1 で収束する（判定 B．S-07）．
-#[test]
-fn k57_e_p02_expansion_chamber() {
-    let m: f64 = 4.0;
-    for klc in [PI / 4.0, PI / 2.0, PI] {
-        let tl = 10.0 * (1.0 + 0.25 * (m - 1.0 / m).powi(2) * klc.sin().powi(2)).log10();
-        let exact = 10f64.powf(-tl / 20.0);
-        let e = [16, 32, 64].map(|cpl| {
-            let r = transmitted(m, klc, cpl) / transmitted(1.0, klc, cpl);
-            println!("K-57 kLc {:.4}，波長あたり {cpl} セル：透過の比 {r:.6}（式 {exact:.6}，TL {:.3} dB，式 {tl:.3} dB）", klc, -20.0 * r.log10());
-            (r - exact).abs()
-        });
-        judge_b(&format!("K-57 透過の比（kLc = {klc:.4}）"), e, 1.0, 1e-9);
-    }
-}
-
 /// K-58，K-59 の壁 1 セル：気体の状態を一定にして，壁の関数（E-U01）を SSP-RK3 で進める．
 struct WallCell {
     c_w: f64,
@@ -282,15 +208,36 @@ fn measure_area_step() {
     }
 }
 
-/// 正弦の列の基本波の振幅（窓の中の整数個の波長で，sin と cos に当てはめる）．
+/// 正弦の列の基本波の振幅：窓の中のサンプルに $c + a\sin kx + b\cos kx$ を最小二乗で当てはめる（サンプルが整数個の波長にそろわなくても偏らない）．
 fn fit_amp(xs: &[f64], ps: &[f64], k: f64) -> f64 {
-    let (mut a, mut b, mut n) = (0.0, 0.0, 0.0);
+    let mut m = [[0.0; 4]; 3];
     for (x, p) in xs.iter().zip(ps) {
-        a += p * (k * x).sin();
-        b += p * (k * x).cos();
-        n += 1.0;
+        let f = [1.0, (k * x).sin(), (k * x).cos()];
+        for r in 0..3 {
+            for c in 0..3 {
+                m[r][c] += f[r] * f[c];
+            }
+            m[r][3] += f[r] * p;
+        }
     }
-    2.0 * (a * a + b * b).sqrt() / n
+    // ガウスの消去法（3 × 3．対角が大きい正定値）
+    for c in 0..3 {
+        for r in c + 1..3 {
+            let f = m[r][c] / m[c][c];
+            for k in c..4 {
+                m[r][k] -= f * m[c][k];
+            }
+        }
+    }
+    let mut v = [0.0; 3];
+    for r in (0..3).rev() {
+        let mut s = m[r][3];
+        for k in r + 1..3 {
+            s -= m[r][k] * v[k];
+        }
+        v[r] = s / m[r][r];
+    }
+    (v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 /// 長い正弦の列（平らな部分 `flat` 波長，両端 1 波長ずつ余弦で立ち上げる）の圧力の変動．
@@ -308,11 +255,14 @@ fn train(x: f64, lam: f64, flat: f64) -> f64 {
     e * (2.0 * PI * s).sin()
 }
 
-/// K-57（合流部でつなぐ形）の 1 回：上流の管，膨張室の管，下流の管を，枝 2 本の合流部でつなぐ．透過した列の基本波の振幅を返す．
-fn transmitted_junction(m: f64, klc: f64, cpl: usize, junction: bool) -> f64 {
+/// K-57 の 1 回：上流の管，膨張室の管，下流の管を，枝 2 本の合流部でつなぐ．透過した列の基本波の振幅を返す．
+fn transmitted_junction(m: f64, klc: f64, cpl: usize, flat: f64, eps: f64) -> f64 {
+    transmitted_via(m, klc, cpl, flat, eps, false)
+}
+
+fn transmitted_via(m: f64, klc: f64, cpl: usize, flat: f64, eps: f64, volume: bool) -> f64 {
     use hi4_core::{JunctionConfig, Link, System};
     let lam = 0.8;
-    let flat = 10.0;
     let k = 2.0 * PI / lam;
     let lc = klc / k;
     let dx = lam / cpl as f64;
@@ -320,53 +270,94 @@ fn transmitted_junction(m: f64, klc: f64, cpl: usize, junction: bool) -> f64 {
     let (n_up, n_c, n_dn) = ((l_side / dx).round() as usize, (lc / dx).round() as usize, (l_side / dx).round() as usize);
     let d = 0.05;
     let (rho0, a) = (P_ATM / (R * T_ATM), (G * R * T_ATM).sqrt());
-    let eps = 1e-4;
     let wave = |x: f64| {
         let dp = eps * P_ATM * train(x, lam, flat);
         Prim { rho: rho0 * (1.0 + dp / P_ATM).powf(1.0 / G), u: dp / (rho0 * a), p: P_ATM + dp, y: y_air() }
     };
     let t_end = (l_side + lc) / a;
-    // 下流の管の中で，列の中央の前後 2 波長（初めの列の中央 (1.5 + flat/2)λ が l_side + lc だけ進んだ所）
-    let centre = (1.5 + 0.5 * flat) * lam;
-    let (xs, ps): (Vec<f64>, Vec<f64>) = if junction {
+    // 窓：平らな部分の始まりから front 波長の後の 2 波長（膨張室の中の立ち上がりが収まった部分．利用者の指摘）．後ろには 3 波長の余裕を置く（flat = front + 5）．
+    // 平らな部分は初めの列で [1.5λ, (1.5 + flat)λ]．l_side + lc だけ進むと，下流の管の原点から同じ位置に来る
+    let front = flat - 5.0;
+    let centre = (2.5 + front) * lam;
+    let (xs, ps): (Vec<f64>, Vec<f64>) = {
         let up: Vec<Prim> = (0..n_up).map(|i| wave((i as f64 + 0.5) * dx)).collect();
         let rest = |n: usize| vec![Prim { rho: rho0, u: 0.0, p: P_ATM, y: y_air() }; n];
         let closed_end = Link::Fixed(EndConfig::closed());
         let j = |index: usize, phi: f64| Link::Junction { index, phi };
-        let mut s = System::with_junctions(
-            vec![
-                (PipeConfig::uniform(Gas::air(), n_up, n_up as f64 * dx, d), up),
-                (PipeConfig::uniform(Gas::air(), n_c, n_c as f64 * dx, d * m.sqrt()), rest(n_c)),
-                (PipeConfig::uniform(Gas::air(), n_dn, n_dn as f64 * dx, d), rest(n_dn)),
-            ],
-            vec![],
-            vec![JunctionConfig::new("入口"), JunctionConfig::new("出口")],
-            vec![[closed_end, j(0, PI)], [j(0, 0.0), j(1, PI)], [j(1, 0.0), closed_end]],
-        )
-        .unwrap();
+        let lim = |mut c: PipeConfig| {
+            if std::env::var("HI4_K57_VA").is_ok() {
+                c.limiter = hi4_core::Limiter::VanAlbada;
+            }
+            c
+        };
+        let pipes = vec![
+            (lim(PipeConfig::uniform(Gas::air(), n_up, n_up as f64 * dx, d)), up),
+            (lim(PipeConfig::uniform(Gas::air(), n_c, n_c as f64 * dx, d * m.sqrt())), rest(n_c)),
+            (lim(PipeConfig::uniform(Gas::air(), n_dn, n_dn as f64 * dx, d)), rest(n_dn)),
+        ];
+        let mut s = if volume {
+            use hi4_core::{VolumeConfig, VolumeInit};
+            let v = 0.25 * PI * d * d * dx * (1.0 + m);
+            let vol = |name: &str| (VolumeConfig { name: name.into(), volume: v, wall: None }, VolumeInit { p: P_ATM, t: T_ATM, y: y_air() });
+            let l = |index: usize| Link::Volume { index, psi: 1.0 };
+            System::new(pipes, vec![vol("入口"), vol("出口")], vec![[closed_end, l(0)], [l(0), l(1)], [l(1), closed_end]]).unwrap()
+        } else {
+            System::with_junctions(pipes, vec![], vec![JunctionConfig::new("入口"), JunctionConfig::new("出口")], vec![[closed_end, j(0, PI)], [j(0, 0.0), j(1, PI)], [j(1, 0.0), closed_end]]).unwrap()
+        };
         s.step(t_end).unwrap();
         let mut out = vec![Prim::default(); n_dn];
         s.pipe_mut(2).snapshot(&mut out).unwrap();
         // 列の中央は，下流の管の原点（膨張室の出口）から centre の位置（l_side + lc だけ進んだ）
-        (0..n_dn).map(|i| (i as f64 + 0.5) * dx).filter(|x| (x - centre).abs() < 2.0 * lam).map(|x| (x, out[((x / dx) - 0.5).round() as usize].p - P_ATM)).unzip()
-    } else {
-        unreachable!()
+        (0..n_dn).map(|i| (i as f64 + 0.5) * dx).filter(|x| (x - centre).abs() < lam).map(|x| (x, out[((x / dx) - 0.5).round() as usize].p - P_ATM)).unzip()
     };
     fit_amp(&xs, &ps, k) / (eps * P_ATM)
 }
 
-/// 測るだけ：膨張室を合流部でつないだ形の透過の比（K-57 の別の形）．
+
+/// K-57：膨張室（断面積の比 4．合流部でつなぐ形．S-07 の手順 2）の透過損失に，透過の振幅の比が次数 1 で収束する（判定 B）．
 #[test]
-#[ignore]
-fn measure_k57_junction() {
+fn k57_e_p02_e_j02_expansion_chamber() {
     let m: f64 = 4.0;
+    let eps = std::env::var("HI4_K57_EPS").ok().and_then(|v| v.parse().ok()).unwrap_or(1e-4);
+    let only_pi = std::env::var("HI4_K57_PI").is_ok();
     for klc in [PI / 4.0, PI / 2.0, PI] {
+        if only_pi && klc < 3.0 {
+            continue;
+        }
+        let flat: f64 = std::env::var("HI4_K57_FLAT").ok().and_then(|v| v.parse().ok()).unwrap_or(if klc > 3.0 { 15.0 } else { 9.0 });
         let tl = 10.0 * (1.0 + 0.25 * (m - 1.0 / m).powi(2) * klc.sin().powi(2)).log10();
         let exact = 10f64.powf(-tl / 20.0);
-        for cpl in [32, 64, 128] {
-            let r = transmitted_junction(m, klc, cpl, true) / transmitted_junction(1.0, klc, cpl, true);
-            println!("合流部の形 kLc {klc:.4}，{cpl} セル：透過の比 {r:.6}（式 {exact:.6}）誤差 {:.3e}", (r - exact).abs());
-        }
+        let e = [64, 128, 256].map(|cpl| {
+            let r = transmitted_junction(m, klc, cpl, flat, eps) / transmitted_junction(1.0, klc, cpl, flat, eps);
+            println!("K-57 kLc {klc:.4}，波長あたり {cpl} セル：透過の比 {r:.6}（式 {exact:.6}，TL {:.4} dB，式 {tl:.4} dB）", -20.0 * r.log10());
+            (r - exact).abs()
+        });
+        judge_b(&format!("K-57 透過の比（kLc = {klc:.4}）"), e, 1.0, 1e-9);
     }
 }
 
+/// 管の中の断面積の比の上限（S-07 の手順 2）：隣の面の比が 1.2 を超える管は作れない．保存の前提（なめらかな変化だけを管の中で扱う）．
+#[test]
+fn conservation_area_ratio_limit() {
+    let mut cfg = PipeConfig::uniform(Gas::air(), 10, 1.0, 0.05);
+    cfg.area[5] *= 1.25;
+    assert!(Pipe::new(cfg.clone(), &vec![Prim { rho: 1.2, u: 0.0, p: P_ATM, y: y_air() }; 10]).is_err());
+    cfg.area[5] = cfg.area[4] * 1.19;
+    cfg.area[6] = cfg.area[5];
+    cfg.area[7] = cfg.area[5];
+    cfg.area[8] = cfg.area[5];
+    cfg.area[9] = cfg.area[5];
+    cfg.area[10] = cfg.area[5];
+    assert!(Pipe::new(cfg, &vec![Prim { rho: 1.2, u: 0.0, p: P_ATM, y: y_air() }; 10]).is_ok());
+}
+
+/// 測るだけ：kL_c = π（膨張室の共鳴）での透過の比（合流部の形．HI4_K57_VA で制限関数を van Albada に）．
+#[test]
+#[ignore]
+fn measure_k57_resonance() {
+    let m: f64 = 4.0;
+    for cpl in [64, 128] {
+        let r = transmitted_via(m, PI, cpl, 15.0, 1e-4, false) / transmitted_via(1.0, PI, cpl, 15.0, 1e-4, false);
+        println!("合流部の形（van Albada）：kLc π，{cpl} セル：比 {r:.6}（式 1）");
+    }
+}
