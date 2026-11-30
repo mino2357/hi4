@@ -52,4 +52,19 @@ fn main() {
             println!("native 系（管 4 本 × {n2} セル，容積 0 は {}，既燃ガス 1150 K，反応 {}）: steps={st} time={s:.3}s sim_t={t:.6e}s ns_per_pipe_cell_stage={ns:.1}", if r >= 10 { "合流部" } else { "容積" }, !r.is_multiple_of(10));
         }
     }
+    // 段階 3a：気筒と吸排気の管（S-08 の測ること 1）
+    if a.get(3).is_none() {
+        for (ncyl, real) in [(1usize, true), (4, true), (4, false)] {
+            let n = 20;
+            let mut s = hi4_wasm::bench_engine(ncyl, n, real);
+            let _ = s.step(0.01);
+            let t0 = Instant::now();
+            let st0 = s.steps();
+            s.step(0.04).expect("測定");
+            let sec = t0.elapsed().as_secs_f64();
+            let steps = (s.steps() - st0) as f64;
+            let cells = (2 * ncyl * n) as f64;
+            println!("native 気筒 {ncyl}（管 {} 本 × {n} セル，6 成分 {real}，3000 rpm，1 サイクル）: steps={steps} time={sec:.3}s ns_per_pipe_cell_stage={:.1}（気筒を含む全体を管のセルの数で割った値）", 2 * ncyl, sec * 1e9 / (cells * steps * 3.0));
+        }
+    }
 }

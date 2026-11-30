@@ -534,6 +534,25 @@ impl RealGas {
         Ok(Props { e, r: RU * nt + yf * RU / self.m_f, cv, n, e_abs })
     }
 
+    /// 比エントロピー [J/(kg·K)]（拘束した平衡の組成の 10 種と燃料の蒸気の，分圧での標準エントロピーの和．S-08 の手順 5 の 10）．
+    pub fn entropy(&self, t: f64, rho: f64, y: &[f64; NY], warm: &mut Warm) -> Result<f64, ThermoFail> {
+        let at = AtT::new(t);
+        let n = self.composition_at(&at, t, rho, y, warm)?;
+        let nf = y[1].max(0.0) / self.m_f;
+        // 分圧 x_j p = n_j ρ R̄ T（全圧 p = ρ R̄ n_t T）
+        let c = rho * RU * t / P_STD;
+        let mut s = 0.0;
+        for j in 0..NS {
+            if n[j] > 0.0 {
+                s += n[j] * ((at.h[j] - at.g[j]) - (n[j] * c).ln());
+            }
+        }
+        if nf > 0.0 {
+            s += nf * (s_r(&self.fuel, t) - (nf * c).ln());
+        }
+        Ok(RU * s)
+    }
+
     /// 比 enthalpy $h = e + RT$．
     pub fn enthalpy(&self, t: f64, rho: f64, y: &[f64; NY], warm: &mut Warm) -> Result<f64, ThermoFail> {
         let p = self.props(t, rho, y, warm)?;

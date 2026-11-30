@@ -105,7 +105,8 @@ fn boundary(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool) -> 
         let g = gv.gamma;
         let a0sq = g * gv.r * e.t0;
         let absq = a0sq - 0.5 * (g - 1.0) * u * u;
-        (u, if absq > 0.0 { g * p / absq } else { f64::NAN })
+        // 容器のよどみの状態から出せる流速の上限を超える試しの値では，ρ_b = γp/a_b² → ∞ の極限（残差は −∞ に発散する．NaN にしない）
+        (u, if absq > 0.0 { g * p / absq } else { f64::INFINITY })
     }
 }
 
@@ -214,8 +215,12 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
             loop {
                 it += 1;
                 let (gr, scale) = residual(gas, gv, c, e, p, out);
-                // 止める条件：残差が流束の大きさの 1e-12 以下か，挟んだ区間が圧力の 1e-13 以下（残差の評価に冪と差があり，丸めの上界の何倍もの雑音が乗るため）
-                if gr.abs() <= 1e-12 * scale || hi - lo <= 1e-13 * hi {
+                // 止める条件：残差が流束の大きさの 1e-12 以下か，挟んだ区間が圧力の 1e-13 以下（残差の評価に冪と差があり，丸めの上界の何倍もの雑音が乗るため）．
+                // 残差が無限（流速の上限を超える試しの値）なら止めない
+                if gr.is_nan() {
+                    return Err(EndFail::Invalid);
+                }
+                if (gr.is_finite() && gr.abs() <= 1e-12 * scale) || hi - lo <= 1e-13 * hi {
                     break (p, it);
                 }
                 if it >= MAX_ITER {
