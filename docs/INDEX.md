@@ -195,6 +195,7 @@
 | `tools/dev/bench_wasm.js` | 1646 |
 | `tools/dev/decide.js` | 2430 |
 | `tools/dev/docs.js` | 6865 |
+| `tools/dev/fig_k57.py` | 5465 |
 | `tools/dev/index.js` | 4700 |
 | `tools/dev/model.js` | 14999 |
 | `tools/dev/model_graph.js` | 7604 |
@@ -229,4 +230,4 @@
 | `docs/changes/2026-11-30-impl-stage1c.md` | 3679 |
 | `docs/changes/2026-11-30-impl-stage2a.md` | 2254 |
 | `docs/changes/2026-11-30-impl-stage2b.md` | 2180 |
-| `docs/changes/2026-11-30-impl-stage2c.md` | 2988 |
+| `docs/changes/2026-11-30-impl-stage2c.md` | 3104 |
