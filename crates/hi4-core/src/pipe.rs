@@ -7,10 +7,17 @@ use crate::end::{self, EndConfig, EndFail};
 use crate::flux::{hllc, Flux, Prim, Side};
 use crate::gas::Gas;
 use crate::thermo::{RealGas, Warm};
-use crate::wall::{self, Friction, Heat};
+use crate::wall::{self, Friction, Heat, WallMass};
 use crate::{NB, NY};
 
 const NV: usize = 3 + NY;
+
+/// SSP-RK3 の段の係数 $(a, b, w)$：$q \leftarrow a\,q^n + b\,(q + \Delta t\,k)$，$w$ は管端の流束の積算の重み．
+/// 管の中で受け付ける，隣の面の断面積の比の上限（S-07 の手順 2）．
+pub const MAX_AREA_RATIO: f64 = 1.2;
+
+/// SSP-RK3 の段の係数（下）．
+pub const SSP_RK3: [(f64, f64, f64); 3] = [(0.0, 1.0, 1.0 / 6.0), (0.75, 0.25, 1.0 / 6.0), (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)];
 
 /// 管の設定．
 #[derive(Clone, Debug)]
@@ -29,6 +36,8 @@ pub struct PipeConfig {
     pub cfl: f64,
     pub friction: Option<Friction>,
     pub heat: Option<Heat>,
+    /// 壁の熱容量（E-U01．S-07）．`None` なら壁温は `heat` の値に固定（E-U00）．`heat` が要る
+    pub wall_mass: Option<WallMass>,
     pub left: EndConfig,
     pub right: EndConfig,
     /// 勾配の制限関数（E-P10．既定は MC．S-01）
@@ -48,6 +57,14 @@ pub enum Limiter {
 }
 
 impl PipeConfig {
+    /// 触媒の担体（S-07）：前面の断面積 `a_front`，開口率 `ofa`，水力直径 `d_h` の管．層流の $(f\,Re) = 14.2$（正方形のセル）．
+    pub fn monolith(gas: Gas, n: usize, length: f64, a_front: f64, ofa: f64, d_h: f64) -> Self {
+        let mut c = Self::uniform(gas, n, length, d_h);
+        c.area = vec![ofa * a_front; n + 1];
+        c.friction = Some(Friction { kf: 1.0, f_re: 14.2 });
+        c
+    }
+
     /// 一様な管（断面積と直径が一定，摩擦と熱なし，両端は閉端．比熱が一定の気体）．
     pub fn uniform(gas: Gas, n: usize, length: f64, d: f64) -> Self {
         let a = 0.25 * std::f64::consts::PI * d * d;
@@ -60,6 +77,7 @@ impl PipeConfig {
             cfl: 0.5,
             friction: None,
             heat: None,
+            wall_mass: None,
             left: EndConfig::closed(),
             right: EndConfig::closed(),
             limiter: Limiter::Mc,
@@ -168,6 +186,15 @@ pub struct Pipe {
     inflow0: [f64; NV],
     /// その段の，壁から気体へ入る熱の和 [W]
     qwall: f64,
+    /// 壁温（セルごと．E-U01 の状態），ステップの初めの値，右辺，熱容量，外側の面積（S-07）
+    tw: Vec<f64>,
+    tw0: Vec<f64>,
+    ktw: Vec<f64>,
+    cw: Vec<f64>,
+    ae: Vec<f64>,
+    /// 外へ出た熱の積算 [J]（E-U01 の $h_e A_e (T_w - T_{amb})$），ステップの初めの値
+    qout: f64,
+    qout0: f64,
     /// 管端の状態（左，右．流速は管の正の向き）．端のセルの勾配に使う
     bnd: [Prim; 2],
     vessel: [Vessel; 2],
@@ -229,6 +256,16 @@ impl Pipe {
         if !(cfg.cfl > 0.0 && cfg.cfl <= 1.0) {
             return Err(Error::Config("CFL 数は 0 より大きく 1 以下"));
         }
+        // 管の中の断面積の変化はなめらかなものだけ（隣の面の比 1.2 以下．急な変化は合流部か容積でつなぐ．S-07 の手順 2）
+        for j in 0..n {
+            let (a, b) = (cfg.area[j], cfg.area[j + 1]);
+            if !(a > 0.0 && b > 0.0) {
+                return Err(Error::Config("面の断面積は正"));
+            }
+            if a.max(b) > MAX_AREA_RATIO * a.min(b) {
+                return Err(Error::Config("隣の面の断面積の比が 1.2 を超える（急な変化は，管を分けて合流部か容積でつなぐ）"));
+            }
+        }
         // E-P01：セルの体積
         let vol: Vec<f64> = (0..n).map(|i| 0.5 * cfg.dx[i] * (cfg.area[i] + cfg.area[i + 1])).collect();
         let mut q = arr(n);
@@ -251,6 +288,31 @@ impl Pipe {
             q[2][i] = w.rho * (e + 0.5 * w.u * w.u);
             for k in 0..NY {
                 q[3 + k][i] = w.rho * w.y[k];
+            }
+        }
+        // 壁の熱容量（S-07 の手順 3）：内側の面積は E-P03 の熱の項と同じ 4V/D
+        let (mut tw, mut cw, mut ae) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        if let Some(wm) = cfg.wall_mass {
+            let Some(ht) = cfg.heat else {
+                return Err(Error::Config("壁の熱容量には，壁の熱の設定（初めの壁温と倍率）が要る"));
+            };
+            for i in 0..n {
+                let (d, ai) = (cfg.diam[i], 4.0 * vol[i] / cfg.diam[i]);
+                tw[i] = ht.tw;
+                cw[i] = wm.rho * wm.c * ai * wm.thickness * (1.0 + wm.thickness / d);
+                ae[i] = ai * (d + 2.0 * wm.thickness) / d;
+                // 時定数が刻みの 10 倍より短い壁は受け付けない（層流の熱伝達率と，初めの状態の CFL の刻みで見る）
+                let (mu, pr, cp) = match &cfg.real {
+                    None => (cfg.gas.mu, cfg.gas.pr, cfg.gas.cp()),
+                    Some(rg) => (rg.mu, rg.pr, 3.5 * rg.r_air()),
+                };
+                let h = ht.kh * 3.66 * cp * mu / (pr * d);
+                let w = &init[i];
+                let a = (1.4 * w.p / w.rho).sqrt();
+                let dt = cfg.cfl * cfg.dx[i] / (w.u.abs() + a);
+                if cw[i] / (h * ai + wm.h_e * ae[i]) < 10.0 * dt {
+                    return Err(Error::Config("壁の時定数が刻みの 10 倍より短い"));
+                }
             }
         }
         let pb = [init[0].p, init[n - 1].p];
@@ -289,6 +351,13 @@ impl Pipe {
             inflow: [0.0; NV],
             inflow0: [0.0; NV],
             qwall: 0.0,
+            tw,
+            tw0: vec![0.0; n],
+            ktw: vec![0.0; n],
+            cw,
+            ae,
+            qout: 0.0,
+            qout0: 0.0,
             bnd: [init[0], init[n - 1]],
             vessel,
             cfg,
@@ -338,6 +407,18 @@ impl Pipe {
     /// セルの中心の位置（左の端から）．
     pub fn x(&self, i: usize) -> f64 {
         self.cfg.dx[..i].iter().sum::<f64>() + 0.5 * self.cfg.dx[i]
+    }
+    /// 壁温（セルごと）．壁の熱容量が無ければ固定の値（E-U00）．
+    pub fn wall_temperature(&self, i: usize) -> f64 {
+        match (&self.cfg.wall_mass, &self.cfg.heat) {
+            (Some(_), _) => self.tw[i],
+            (None, Some(h)) => h.tw,
+            _ => f64::NAN,
+        }
+    }
+    /// 壁の熱容量の和 $\sum_i C_{w,i} T_{w,i}$ [J]（保存の検査）と，外へ出た熱の積算 [J]．
+    pub fn wall_energy(&self) -> (f64, f64) {
+        ((0..self.n).map(|i| self.cw[i] * self.tw[i]).sum(), self.qout)
     }
     /// セルの温度（最後に原始変数を求めた時点）．
     pub fn temperature(&self, i: usize) -> f64 {
@@ -694,12 +775,19 @@ impl Pipe {
             let qw = match &self.cfg.heat {
                 Some(ht) => {
                     let h = wall::heat_coeff(&g, self.cfg.friction.as_ref(), ht, rho, u, d);
-                    wall::heat_flux(h, ht.tw, self.temp[i])
+                    // 壁温：熱容量があればセルの状態（E-U01），なければ一定（E-U00）
+                    let tw = if self.cfg.wall_mass.is_some() { self.tw[i] } else { ht.tw };
+                    wall::heat_flux(h, tw, self.temp[i])
                 }
                 None => 0.0,
             };
-            self.k[2][i] = -(ar * self.fe_l[i + 1] - al * self.fe_r[i]) / v + 4.0 / d * qw;
-            self.qwall += 4.0 / d * qw * v;
+            // 壁から気体への熱 [W] を 1 回だけ求め，気体に足し，壁から引く（S-07 の手順 3 の 3）
+            let q_gas = 4.0 / d * qw * v;
+            self.k[2][i] = -(ar * self.fe_l[i + 1] - al * self.fe_r[i]) / v + q_gas / v;
+            self.qwall += q_gas;
+            if let Some(wm) = &self.cfg.wall_mass {
+                self.ktw[i] = wall::wall_rate(self.cw[i], q_gas, wm.h_e, self.ae[i], wm.t_amb, self.tw[i]); // E-U01
+            }
             // E-P04：成分（段階 1a，1b では反応なし．$\dot\omega_k = 0$）
             for k in 0..NY {
                 self.k[3 + k][i] = -(ar * fr.y[k] - al * fl.y[k]) / v;
@@ -714,6 +802,8 @@ impl Pipe {
         for v in 0..NV {
             self.q[v].copy_from_slice(&self.q0[v]);
         }
+        self.tw.copy_from_slice(&self.tw0);
+        self.qout = self.qout0;
         self.inflow = self.inflow0;
         let _ = self.primitives();
         self.stopped = Some(e);
@@ -738,6 +828,8 @@ impl Pipe {
         for v in 0..NV {
             self.q0[v].copy_from_slice(&self.q[v]);
         }
+        self.tw0.copy_from_slice(&self.tw);
+        self.qout0 = self.qout;
         self.inflow0 = self.inflow;
         if let Err(cell) = self.primitives() {
             return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
@@ -756,8 +848,7 @@ impl Pipe {
 
     /// SSP-RK3 の段 `s`（0，1，2）：右辺（管端の流束を 1 回だけ求める）と更新と，段の後の原始変数．
     pub fn stage(&mut self, s: usize, dt: f64) -> Result<(), Error> {
-        const COEF: [(f64, f64, f64); 3] = [(0.0, 1.0, 1.0 / 6.0), (0.75, 0.25, 1.0 / 6.0), (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)];
-        let (a, b, wgt) = COEF[s];
+        let (a, b, wgt) = SSP_RK3[s];
         if let Err(e) = self.rhs() {
             return Err(self.fail(e));
         }
@@ -772,6 +863,13 @@ impl Pipe {
             let (q, q0, k) = (&mut self.q[v], &self.q0[v], &self.k[v]);
             for i in 0..q.len() {
                 q[i] = a * q0[i] + b * (q[i] + dt * k[i]);
+            }
+        }
+        // 壁温を同じ段，同じ係数で更新する．外へ出た熱を積算する（保存の検査）
+        if let Some(wm) = self.cfg.wall_mass {
+            for i in 0..self.n {
+                self.qout += wgt * dt * wm.h_e * self.ae[i] * (self.tw[i] - wm.t_amb);
+                self.tw[i] = a * self.tw0[i] + b * (self.tw[i] + dt * self.ktw[i]);
             }
         }
         // 段の後の状態の原始変数（次の段の右辺にも使う）．求まらなければ止める
