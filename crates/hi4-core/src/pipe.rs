@@ -27,7 +27,7 @@ pub struct PipeConfig {
     pub heat: Option<Heat>,
     pub left: EndConfig,
     pub right: EndConfig,
-    /// 勾配の制限関数（E-P10．既定は minmod．S-01）
+    /// 勾配の制限関数（E-P10．既定は MC．S-01）
     pub limiter: Limiter,
 }
 
@@ -53,7 +53,7 @@ impl PipeConfig {
             heat: None,
             left: EndConfig::closed(),
             right: EndConfig::closed(),
-            limiter: Limiter::Minmod,
+            limiter: Limiter::Mc,
         }
     }
 }
@@ -75,6 +75,10 @@ pub struct EndStats {
     pub solves: u64,
     pub iters: u64,
     pub max_iters: u32,
+    /// 反復の回数の度数：0，1〜2，3〜5，6〜10，11〜20，21〜50
+    pub hist: [u64; 6],
+    /// 反復がいちばん多かった解：開口の比，$p_b^*/p_0$，区間の端を解にしたか
+    pub worst: (f64, f64, bool),
 }
 
 pub struct Pipe {
@@ -379,7 +383,12 @@ impl Pipe {
         self.bnd[slot] = Prim { rho: r.rho_b, u: if left { -r.u_b } else { r.u_b }, p: r.p_b, y: yb };
         self.stats.solves += 1;
         self.stats.iters += r.iters as u64;
-        self.stats.max_iters = self.stats.max_iters.max(r.iters);
+        let b = match r.iters { 0 => 0, 1..=2 => 1, 3..=5 => 2, 6..=10 => 3, 11..=20 => 4, _ => 5 };
+        self.stats.hist[b] += 1;
+        if r.iters > self.stats.max_iters {
+            self.stats.max_iters = r.iters;
+            self.stats.worst = (ec.psi, r.p_star / ec.p0, r.at_edge);
+        }
         let mut f = r.flux;
         if left {
             // 端へ向かう向き（左）から，管の正の向きへ直す

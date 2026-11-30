@@ -37,6 +37,10 @@ pub struct EndState {
     pub flux: Flux,
     /// 反復の回数
     pub iters: u32,
+    /// $u_b = 0$ になる管端の圧力 $p_b^*$
+    pub p_star: f64,
+    /// 区間の端を解にしたか（流出が音速を超える所）
+    pub at_edge: bool,
 }
 
 /// 管端の方程式が解けなかったとき．
@@ -158,6 +162,7 @@ fn rest_pressure(gas: &Gas, c: &Prim) -> Result<f64, EndFail> {
 pub fn solve(gas: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64) -> Result<EndState, EndFail> {
     stub!();
     let ps = rest_pressure(gas, c)?;
+    let mut at_edge = false;
     let (p_b, iters) = if e.psi <= 0.0 || ps == e.p0 {
         (ps, 0)
     } else {
@@ -168,6 +173,7 @@ pub fn solve(gas: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64) -> Result<EndStat
         if glo.is_nan() || ghi.is_nan() || glo * ghi > 0.0 {
             // 区間の端で符号が変わらない（流出が音速を超える所）：端の値を解とする
             let pick = if glo.abs() < ghi.abs() { lo } else { hi };
+            at_edge = true;
             (pick, 0)
         } else {
             let sign_lo = glo.signum();
@@ -209,5 +215,5 @@ pub fn solve(gas: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64) -> Result<EndStat
     for k in 0..NY {
         fy[k] = m * y[k];
     }
-    Ok(EndState { rho_b, u_b, p_b, flux: Flux { m, mom: m * u_b + p_b, e: m * h, y: fy }, iters })
+    Ok(EndState { rho_b, u_b, p_b, flux: Flux { m, mom: m * u_b + p_b, e: m * h, y: fy }, iters, p_star: ps, at_edge })
 }

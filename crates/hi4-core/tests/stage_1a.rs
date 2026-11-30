@@ -165,10 +165,22 @@ fn k26_e_p10_overshoot() {
     let (rmin, rmax) = (rho_of(100e3, 400.0), rho_of(500e3, 1200.0));
     let (rmin, rmax) = (rmin.min(rmax), rmin.max(rmax));
     let mut over = 0.0_f64;
+    // 厳密解の範囲（衝撃波の後ろの密度は初めの範囲を超えるので，厳密解の最小と最大で測る）
+    let ex = tube_exact();
+    let (mut elo, mut ehi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for j in 0..20_000 {
+        let w = ex.sample(((j as f64 + 0.5) / 20_000.0 - 0.5) / T_TUBE);
+        for (k, v) in [w.0, w.2].into_iter().enumerate() {
+            elo[k] = elo[k].min(v);
+            ehi[k] = ehi[k].max(v);
+        }
+    }
+    let _ = (rmin, rmax);
     for i in 0..p.n() {
         let w = p.prim(i);
-        over = over.max((w.rho - rmax) / (rmax - rmin)).max((rmin - w.rho) / (rmax - rmin));
-        over = over.max((w.p - 500e3) / 400e3).max((100e3 - w.p) / 400e3);
+        for (k, v) in [w.rho, w.p].into_iter().enumerate() {
+            over = over.max((v - ehi[k]) / (ehi[k] - elo[k])).max((elo[k] - v) / (ehi[k] - elo[k]));
+        }
     }
     println!("K-26 はみ出し：{over:.3e}（設定 {EPS_OVER}）");
     assert!(over <= EPS_OVER);
@@ -293,8 +305,8 @@ fn k30_e_p01_stop_on_nonphysical() {
 // ---------------------------------------------------------------- R-03（S-02）
 
 /// 右へ進むパルスを右の端で反射させた後の，圧力の乱れの積分の比．
-fn reflect_ratio(psi: f64, n: usize) -> f64 {
-    let sw = SimpleWave { g: 1.4, rho0: rho_of(P_ATM, T_ATM), p0: P_ATM, eps: 1e-3, x0: 0.5, w: 0.05 };
+fn reflect_ratio(psi: f64, n: usize, eps: f64) -> f64 {
+    let sw = SimpleWave { g: 1.4, rho0: rho_of(P_ATM, T_ATM), p0: P_ATM, eps, x0: 0.5, w: 0.05 };
     let mut cfg = closed(n, 1.0);
     cfg.right = vessel(psi, P_ATM, T_ATM);
     let mut p = pipe_with(cfg, |x| {
@@ -311,7 +323,19 @@ fn reflect_ratio(psi: f64, n: usize) -> f64 {
 #[test]
 fn k31_e_e02_e_e08_reflection() {
     for (psi, target) in [(0.0, 1.0), (1.0, -1.0)] {
-        let e = [100, 200, 400].map(|n| (reflect_ratio(psi, n) - target).abs());
+        let e = [100, 200, 400].map(|n| {
+            let r1 = reflect_ratio(psi, n, 1e-3);
+            if psi == 0.0 {
+                return (r1 - target).abs();
+            }
+            // 大気に開いた端：ずれが振幅に比例するので，振幅 ε，ε/10，ε/100 から振幅 0 へ外挿する
+            // （r(ε) = r0 + aε + bε² を 3 点で解く．2 点の 1 次の外挿では ε² の項が 2e-7 残った）
+            let (e1, e2, e3) = (1e-3, 1e-4, 1e-5);
+            let (r2, r3) = (reflect_ratio(psi, n, e2), reflect_ratio(psi, n, e3));
+            let l = |x: f64, a: f64, b: f64| (0.0 - a) * (0.0 - b) / ((x - a) * (x - b));
+            let r0 = r1 * l(e1, e2, e3) + r2 * l(e2, e1, e3) + r3 * l(e3, e1, e2);
+            (r0 - target).abs()
+        });
         judge_b(&format!("K-31 反射（ψ = {psi}）"), e, 2.0, 1e-7);
     }
 }
@@ -424,7 +448,7 @@ fn k35_e_e02_e_e07_robust() {
         p.step_once(f64::INFINITY).expect("K-35：管端の方程式が求まらなかった");
     }
     let st = p.end_stats();
-    println!("K-35 管端：解いた回数 {}，反復の平均 {:.2}，最大 {}", st.solves, st.iters as f64 / st.solves as f64, st.max_iters);
+    println!("K-35 管端：解いた回数 {}，反復の平均 {:.2}，最大 {}，度数（0，1〜2，3〜5，6〜10，11〜20，21〜50）{:?}，最大のとき（開口の比，p*/p0，区間の端）{:?}", st.solves, st.iters as f64 / st.solves as f64, st.max_iters, st.hist, st.worst);
 }
 
 /// S-02：管端を通るエネルギーが，管の全エネルギーの変化に一致する（判定 A．C-01 の直しの確認）．
@@ -652,7 +676,8 @@ fn k43_k44_e_p08_species_bounds() {
 /// K-45，K-46（段階 1a：同じ気体で温度だけが違う境目）：圧力と流速の乱れ（判定 C：ε_contact），境目の幅 6 セル以下．
 #[test]
 fn k45_k46_e_p11_contact() {
-    let n = 200;
+    // 境目が 50 セル進む格子（管の長さの半分を進むので N = 100）
+    let n = 100;
     let (u0, p0) = (50.0, P_ATM);
     let cp = 1004.5;
     let mut cfg = closed(n, 1.0);

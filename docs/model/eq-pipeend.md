@@ -16,20 +16,20 @@ source: D-09 R-03
 \psi = \frac{C_d A_v}{A_p}
 ```
 
-### E-E02：管の内側から届く特性曲線
+### E-E02：管の内側へ進む波の曲線（端のセルと管端の状態をつなぐ．$p_b \gt p_i$ は衝撃波（Rankine–Hugoniot），$p_b \le p_i$ は膨張波（等エントロピー）．Toro の圧力の関数．流入でも流出でも同じ形で，流入の接触面の向こうの気体のエントロピーに依らない）
 - defines: u_b
-- uses: rho_b p_b u a gam
+- uses: p_b u rho p gam
 
 ```math
-u_b + \frac{2 a_b}{\gamma - 1} = u_i + \frac{2 a_i}{\gamma - 1}, \qquad a_b = \sqrt{\gamma p_b/\rho_b}
+u_b = u_i - f(p_b), \qquad f(p_b) = \begin{cases} (p_b - p_i)\sqrt{\dfrac{2}{(\gamma + 1)\,\rho_i\left(p_b + \frac{\gamma - 1}{\gamma + 1}p_i\right)}} & p_b \gt p_i \\[2.5ex] \dfrac{2a_i}{\gamma - 1}\left[\left(\dfrac{p_b}{p_i}\right)^{\frac{\gamma - 1}{2\gamma}} - 1\right] & p_b \le p_i \end{cases}
 ```
 
-### E-E03：管端のエントロピー（流出）と，管端のエネルギー（流入）
+### E-E03：管端の密度（流出は，同じ波の曲線の上の密度．流入は，容器から来た気体の比全 enthalpy が容器の値に等しい）
 - defines: rho_b
 - uses: p_b u_b rho p a0 gam
 
 ```math
-\begin{cases} \dfrac{p_b}{\rho_b^{\gamma}} = \dfrac{p_i}{\rho_i^{\gamma}} & u_b > 0 \\[2ex] \dfrac{a_0^2}{\gamma - 1} = \dfrac{a_b^2}{\gamma - 1} + \dfrac{u_b^2}{2} & u_b < 0 \end{cases}
+\begin{cases} \rho_b = \rho_i\,\dfrac{p_b/p_i + \frac{\gamma - 1}{\gamma + 1}}{\frac{\gamma - 1}{\gamma + 1}\,p_b/p_i + 1} \ \ (p_b \gt p_i), \qquad \rho_b = \rho_i\left(\dfrac{p_b}{p_i}\right)^{1/\gamma} \ \ (p_b \le p_i) & u_b \gt 0 \\[2.5ex] \dfrac{a_0^2}{\gamma - 1} = \dfrac{a_b^2}{\gamma - 1} + \dfrac{u_b^2}{2}, \quad a_b = \sqrt{\gamma p_b/\rho_b} & u_b \lt 0 \end{cases}
 ```
 
 ### E-E04：喉までの等エントロピー
