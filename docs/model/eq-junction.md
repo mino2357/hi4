@@ -45,13 +45,13 @@ K_{ij} = 1 + r^2 - 2r\cos\!\big(C_\theta\,(\pi - \theta_{ij})\big), \qquad r = \
 H_J = \frac{\sum_{i:\ \dot m_i \gt 0} \dot m_i H_i}{\sum_{i:\ \dot m_i \gt 0} \dot m_i}, \qquad Y_{k,J} = \frac{\sum_{i:\ \dot m_i \gt 0} \dot m_i Y_{k,i}}{\sum_{i:\ \dot m_i \gt 0} \dot m_i}
 ```
 
-### E-J05：枝 $j$ の管端から見た容器のよどみ圧（入る枝は $p_J$．出る枝は，入る流れの全圧から全圧の損失を引いた値を，入る流量の重みで平均する．流速と密度は入る枝 $i$ の管端の値．損失は入る流れの動圧までに限る（容積で表したときと同じ上限）ので，$p_{0,J,j} \ge p_J \gt 0$．入る流れが無いときは $p_J$）
+### E-J05：枝 $j$ の管端から見た容器のよどみ圧（入る枝は $p_J$．出る枝は，入る流れの全圧から全圧の損失を引いた値を，入る流量の重みで平均する．流速と密度は入る枝 $i$ の管端の値．損失係数 $K_{ij} \gt 1$ の損失もそのまま入れる（下限を置かない．外部のレビュー 3 の P0-2-1．2026-11-30）．$p_{0,J,j} \le 0$ になる流れは解けない（誤りで止める）．入る流れが無いときは $p_J$）
 - defines: p0_J
 - uses: p_J Fend dp0_J rho u
 - variant: 合流部=向きを扱う
 
 ```math
-p_{0,J,j} = \begin{cases} p_J + \dfrac{\sum_{i:\ \dot m_i \gt 0} \dot m_i \max\!\left(\tfrac12\rho_i u_i^2 - \Delta p_{0,ij},\ 0\right)}{\sum_{i:\ \dot m_i \gt 0} \dot m_i} & \dot m_j \le 0 \text{，入る流れがある} \\[2ex] p_J & \text{それ以外} \end{cases}
+p_{0,J,j} = \begin{cases} p_J + \dfrac{\sum_{i:\ \dot m_i \gt 0} \dot m_i \left(\tfrac12\rho_i u_i^2 - \Delta p_{0,ij}\right)}{\sum_{i:\ \dot m_i \gt 0} \dot m_i} & \dot m_j \le 0 \text{，入る流れがある} \\[2ex] p_J & \text{それ以外} \end{cases}
 ```
 
 ### E-J06：管端から見た容器のよどみ圧（合流部を容積で表すとき．容積のよどみ圧のまま）

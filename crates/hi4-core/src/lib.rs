@@ -11,7 +11,9 @@ macro_rules! stub {
 }
 
 pub mod chem;
+pub mod cylinder;
 pub mod end;
+pub mod engine;
 pub mod flux;
 pub mod gas;
 pub mod junction;
@@ -32,6 +34,8 @@ pub use flux::Prim;
 pub use gas::Gas;
 pub use pipe::{EndResult, Error, Limiter, Pipe, PipeConfig};
 pub use junction::{JunctionConfig, JunctionStats};
-pub use system::{Link, System, SystemError, VolumeConfig, VolumeInit, VolumeWall};
+pub use cylinder::{BurnedInit, CycleRecord, CylinderConfig, CylinderInit, CylinderState};
+pub use engine::{CamPhase, Geometry, Valve};
+pub use system::{Engine, Link, System, SystemError, SystemParts, VolumeConfig, VolumeInit, VolumeWall};
 pub use thermo::RealGas;
 pub use wall::{Friction, Heat, WallMass};

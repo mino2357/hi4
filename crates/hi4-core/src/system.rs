@@ -8,6 +8,8 @@ use crate::end::EndConfig;
 use crate::flux::Prim;
 use crate::gas::Gas;
 use crate::pipe::{Error, Pipe, PipeConfig};
+use crate::cylinder::{Cylinder, CylinderConfig, CylinderInit, CylinderState, CycleRecord, MB, MU, NQC, UU, YB, YU};
+use crate::engine::CYCLE;
 use crate::junction::{Branch, Junction, JunctionConfig, JunctionStats};
 use crate::thermo::{RealGas, Warm};
 use crate::NY;
@@ -51,6 +53,42 @@ pub enum Link {
     Volume { index: usize, psi: f64 },
     /// 向きを扱う合流部（番号）と，合流部から管へ向かう向き $\varphi$ [rad]（S-06．開口の比は 1）
     Junction { index: usize, phi: f64 },
+    /// 気筒（番号）の吸気弁（`intake` が真）か排気弁（S-08．開口の比は $C_d A_v(\theta)/A_p$）
+    Cylinder { index: usize, intake: bool },
+}
+
+/// 回転の設定（S-08．回転数は一定）．
+#[derive(Clone, Copy, Debug)]
+pub struct Engine {
+    /// 回転数 [rpm]，初めのクランク角 [rad]，1 ステップのクランク角の上限 [rad]（既定 0.5°），負荷（カムの位相の表に使う）
+    pub rpm: f64,
+    pub theta0: f64,
+    pub dtheta_max: f64,
+    pub load: f64,
+}
+
+impl Engine {
+    pub fn new(rpm: f64) -> Self {
+        Engine { rpm, theta0: 0.0, dtheta_max: 0.5f64.to_radians(), load: 0.0 }
+    }
+    fn omega(&self) -> f64 {
+        self.rpm * std::f64::consts::PI / 30.0
+    }
+}
+
+/// 系を作る材料．
+#[derive(Default)]
+pub struct SystemParts {
+    pub pipes: Vec<(PipeConfig, Vec<Prim>)>,
+    pub volumes: Vec<(VolumeConfig, VolumeInit)>,
+    pub junctions: Vec<JunctionConfig>,
+    pub cylinders: Vec<(CylinderConfig, CylinderInit)>,
+    /// 管ごとの左と右のつなぎ先
+    pub links: Vec<[Link; 2]>,
+    pub engine: Option<Engine>,
+    /// 管が無いときの気体（管があれば最初の管の気体を使う）
+    pub gas: Option<Gas>,
+    pub real: Option<RealGas>,
 }
 
 /// 系の誤り（リリースの作成でも返す）．
@@ -64,6 +102,8 @@ pub enum SystemError {
     VolumeTooSmall { name: String, min: f64 },
     /// 合流部が解けない（S-06 の手順 3 の 5）
     Junction { name: String, error: Error, time: f64 },
+    /// 気筒の状態が求まらない（温度の逆算，2 ゾーンの圧力）
+    Cylinder { name: String, time: f64 },
     /// 設定が正しくない
     Config(&'static str),
 }
@@ -106,6 +146,8 @@ pub struct System {
     links: Vec<[Link; 2]>,
     vols: Vec<Volume>,
     juncs: Vec<Junction>,
+    cyls: Vec<Cylinder>,
+    engine: Option<Engine>,
     gas: Gas,
     real: Option<RealGas>,
     reactions: bool,
@@ -114,8 +156,11 @@ pub struct System {
     stopped: Option<SystemError>,
     /// 反応で生じた CO と NO の質量（容積の分）[kg]
     produced: [f64; 2],
-    /// 容積の壁から入った熱の積算 [J]
+    /// 容積の壁から入った熱の積算 [J]と，ステップの初めの値
     qwall: f64,
+    qwall0: f64,
+    /// 反応で生じた量のステップの初めの値
+    produced0: [f64; 2],
 }
 
 impl System {
@@ -126,13 +171,27 @@ impl System {
 
     /// 合流部（S-06）も置く．
     pub fn with_junctions(pipes: Vec<(PipeConfig, Vec<Prim>)>, volumes: Vec<(VolumeConfig, VolumeInit)>, junctions: Vec<JunctionConfig>, links: Vec<[Link; 2]>) -> Result<Self, SystemError> {
+        Self::build(SystemParts { pipes, volumes, junctions, links, ..Default::default() })
+    }
+
+    /// 材料から作る（気筒を含む．S-08）．
+    pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        if pipes.is_empty() || pipes.len() != links.len() {
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p } = parts;
+        if pipes.len() != links.len() || (pipes.is_empty() && cylinders.is_empty()) {
             return Err(SystemError::Config("管とつなぎ先の数が合わない"));
         }
-        let real = pipes[0].0.real.clone();
-        let gas = pipes[0].0.gas;
-        let reactions = pipes[0].0.reactions && real.is_some();
+        if !cylinders.is_empty() && engine.is_none() {
+            return Err(SystemError::Config("気筒には回転の設定が要る"));
+        }
+        let (gas, real) = match pipes.first() {
+            Some(p) => (p.0.gas, p.0.real.clone()),
+            None => (gas_p.unwrap_or_else(Gas::air), real_p),
+        };
+        let reactions = pipes.first().map(|p| p.0.reactions).unwrap_or(false) && real.is_some();
+        if pipes.iter().any(|(c, _)| c.double_flux) {
+            return Err(SystemError::Config("系では double-flux の管を使えない（管と容積の境でエネルギーが保存しない．Q-10 で採らない比べの選択）"));
+        }
         if pipes.iter().any(|(c, _)| c.real.is_some() != real.is_some()) {
             return Err(SystemError::Config("比熱が一定の気体か 6 成分の気体かは，系の全体で同じにする"));
         }
@@ -163,6 +222,18 @@ impl System {
             v.st.t = init.t;
             vols.push(v);
         }
+        // 気筒（S-08）
+        let theta0 = engine.map(|e| e.theta0).unwrap_or(0.0);
+        let mut cyls: Vec<Cylinder> = Vec::with_capacity(cylinders.len());
+        for (cfg, init) in cylinders {
+            let th = theta0 - cfg.offset;
+            let name = cfg.name.clone();
+            let mut c = Cylinder::new(cfg, &init, th, &gas, &real).map_err(|_| SystemError::Cylinder { name: name.clone(), time: 0.0 })?;
+            c.state(th, engine.map(|e| e.omega()).unwrap_or(0.0), &gas, &real).map_err(|_| SystemError::Cylinder { name, time: 0.0 })?;
+            c.acc.u_start = c.q[UU];
+            c.acc.cycle = (th / CYCLE).floor() as i64;
+            cyls.push(c);
+        }
         let mut sys_pipes = Vec::with_capacity(pipes.len());
         for (i, (mut cfg, init)) in pipes.into_iter().enumerate() {
             for (side, l) in links[i].iter().enumerate() {
@@ -177,6 +248,19 @@ impl System {
                         let m = v.q[0];
                         let y: [f64; NY] = std::array::from_fn(|k| v.q[2 + k] / m);
                         EndConfig { psi, p0: init_pressure(v, &gas, &real), t0: v.st.t, y0: y }
+                    }
+                    Link::Cylinder { index, intake } => {
+                        if index >= cyls.len() {
+                            return Err(SystemError::Config("つなぎ先の気筒の番号が無い"));
+                        }
+                        let c = &cyls[index];
+                        let st = c.st;
+                        let en = engine.expect("回転の設定");
+                        let v = if intake { &c.cfg.intake } else { &c.cfg.exhaust };
+                        let th = theta0 - c.cfg.offset;
+                        let a_end = if side == 0 { cfg.area[0] } else { cfg.area[cfg.area.len() - 1] };
+                        let psi = v.cd * v.area(v.lift(th, v.phase.value(en.rpm, en.load))) / a_end; // E-E01
+                        EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u }
                     }
                     Link::Junction { index, .. } => {
                         if index >= junctions.len() {
@@ -221,7 +305,21 @@ impl System {
             }
             j.init(&sys_pipes, &gas, &real).map_err(|_| SystemError::Config("合流部の初めの気体が求まらない"))?;
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0 };
+        // 気筒のすきま容積は，つながる管の端のセルの体積の和以上（K-52 と同じ考え．S-08 の手順 7）
+        let mut cmin = vec![0.0; cyls.len()];
+        for (i, l) in links.iter().enumerate() {
+            for (side, l) in l.iter().enumerate() {
+                if let Link::Cylinder { index, .. } = *l {
+                    cmin[index] += sys_pipes[i].end_cell_volume(side == 0);
+                }
+            }
+        }
+        for (c, &mn) in cyls.iter().zip(&cmin) {
+            if c.cfg.geom.vc() < mn {
+                return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
+            }
+        }
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2] };
         s.volume_states().map_err(|i| SystemError::Volume { name: s.vols[i].cfg.name.clone(), time: 0.0 })?;
         Ok(s)
     }
@@ -273,7 +371,40 @@ impl System {
                 *x += q;
             }
         }
+        for c in &self.cyls {
+            let (m, u, y) = c.totals();
+            t[0] += m;
+            t[1] += u;
+            for k in 0..NY {
+                t[2 + k] += y[k];
+            }
+        }
         t
+    }
+
+    /// 気筒（S-08）．
+    pub fn cylinder(&self, i: usize) -> &Cylinder {
+        &self.cyls[i]
+    }
+    pub fn cylinder_mut(&mut self, i: usize) -> &mut Cylinder {
+        &mut self.cyls[i]
+    }
+    pub fn n_cylinders(&self) -> usize {
+        self.cyls.len()
+    }
+    /// クランク角 [rad]（第 1 気筒の圧縮上死点が 0）．
+    pub fn theta(&self) -> f64 {
+        self.engine.map(|e| e.theta0 + e.omega() * self.t).unwrap_or(0.0)
+    }
+    /// 負荷（カムの位相の表に使う）を変える．
+    pub fn set_load(&mut self, load: f64) {
+        if let Some(e) = self.engine.as_mut() {
+            e.load = load;
+        }
+    }
+    /// 系の気体．
+    pub fn gas(&self) -> (&Gas, &Option<RealGas>) {
+        (&self.gas, &self.real)
     }
     /// 反応で生じた CO と NO の質量（管と容積の和）[kg]．
     pub fn produced(&self) -> [f64; 2] {
@@ -342,13 +473,61 @@ impl System {
         }
     }
 
+    /// 気筒の状態をクランク角 `theta` で求め，弁につないだ管端の容器の値にする（S-08 の手順 4）．2 ゾーンで弁が開いていれば 1 ゾーンに混ぜる．
+    fn cylinder_states(&mut self, theta: f64) -> Result<(), usize> {
+        let Some(en) = self.engine else { return Ok(()) };
+        let omega = en.omega();
+        for (i, c) in self.cyls.iter_mut().enumerate() {
+            let th = theta - c.cfg.offset;
+            let open = |v: &crate::engine::Valve| v.lift(th, v.phase.value(en.rpm, en.load)) > 0.0;
+            if c.st.two && (open(&c.cfg.intake) || open(&c.cfg.exhaust)) {
+                c.merge(); // S-08 の手順 5 の 9
+            }
+            c.state(th, omega, &self.gas, &self.real).map_err(|_| i)?;
+        }
+        for (i, l) in self.links.iter().enumerate() {
+            for (side, l) in l.iter().enumerate() {
+                if let Link::Cylinder { index, intake } = *l {
+                    let c = &self.cyls[index];
+                    let st: CylinderState = c.st;
+                    let v = if intake { &c.cfg.intake } else { &c.cfg.exhaust };
+                    let th = theta - c.cfg.offset;
+                    let a_end = self.pipes[i].end_flux_value(side == 0).1;
+                    let psi = v.cd * v.area(v.lift(th, v.phase.value(en.rpm, en.load))) / a_end; // E-E01，E-L01，E-L02
+                    let e = EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u };
+                    self.pipes[i].set_end_vessel(side == 0, e, st.gamma, st.r, st.h);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn abort_all(&mut self, e: SystemError) -> SystemError {
-        for p in self.pipes.iter_mut() {
+        let n = self.pipes.len();
+        self.abort_begun(e, n)
+    }
+
+    /// 止めて，ステップの前の状態に戻す．`begun` は，このステップの begin_step を済ませた管の数（それより後の管は触らない）．
+    fn abort_begun(&mut self, e: SystemError, begun: usize) -> SystemError {
+        for p in self.pipes.iter_mut().take(begun) {
             let _ = p.abort(Error::Config("系の中の別の部分で止めた"));
         }
         for v in self.vols.iter_mut() {
             v.q = v.q0;
         }
+        for j in self.juncs.iter_mut() {
+            j.restore();
+        }
+        for c in self.cyls.iter_mut() {
+            c.q = c.saved;
+            c.q0 = c.saved;
+            c.st = c.saved_st;
+            c.acc = c.acc0;
+            c.last = c.last0;
+            c.work_sum = c.work_sum0;
+        }
+        self.qwall = self.qwall0;
+        self.produced = self.produced0;
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -360,23 +539,55 @@ impl System {
         if let Some(e) = &self.stopped {
             return Err(e.clone());
         }
-        let mut dt = dt_max;
-        for i in 0..self.pipes.len() {
-            match self.pipes[i].begin_step() {
-                Ok(d) => dt = dt.min(d),
-                Err(error) => return Err(self.abort_all(SystemError::Pipe { pipe: i, error })),
-            }
-        }
+        // 容積，合流部，積算の写しを先に取る（管の begin_step が途中で失敗しても戻せるように）
         for v in self.vols.iter_mut() {
             v.q0 = v.q;
         }
+        for j in self.juncs.iter_mut() {
+            j.save();
+        }
+        self.qwall0 = self.qwall;
+        self.produced0 = self.produced;
+        for c in self.cyls.iter_mut() {
+            c.saved = c.q;
+            c.saved_st = c.st;
+            c.q0 = c.q;
+            c.acc0 = c.acc;
+            c.last0 = c.last;
+            c.work_sum0 = c.work_sum;
+        }
+        let mut dt = dt_max;
+        if let Some(en) = self.engine {
+            dt = dt.min(en.dtheta_max / en.omega()); // S-08 の手順 6
+        }
+        for i in 0..self.pipes.len() {
+            match self.pipes[i].begin_step() {
+                Ok(d) => dt = dt.min(d),
+                // 戻すのは，このステップを始めた管（0..i．i は自分で戻した）だけ
+                Err(error) => return Err(self.abort_begun(SystemError::Pipe { pipe: i, error }, i)),
+            }
+        }
+        let theta_start = self.theta();
+        let omega = self.engine.map(|e| e.omega()).unwrap_or(0.0);
+        // SSP-RK3 の段の時刻（t，t + Δt，t + Δt/2）
+        const STAGE_T: [f64; 3] = [0.0, 1.0, 0.5];
         for (s, &(a, b, wgt)) in crate::pipe::SSP_RK3.iter().enumerate() {
-            // (a) 容積の原始の量，(b) 管端の容器の値
+            // (a) 容積と気筒の原始の量，(b) 管端の容器の値
             if let Err(i) = self.volume_states() {
                 let name = self.vols[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
             self.connect();
+            if let Err(i) = self.cylinder_states(theta_start + omega * STAGE_T[s] * dt) {
+                let name = self.cyls[i].cfg.name.clone();
+                return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
+            }
+            for c in self.cyls.iter_mut() {
+                c.k = [0.0; NQC];
+                c.k[UU] = -c.st.p * c.st.dvdt; // E-Z03，E-Z04 の和の仕事の項
+                c.acc.work += wgt * dt * c.st.p * c.st.dvdt;
+                c.work_sum += wgt * dt * c.st.p * c.st.dvdt;
+            }
             // 合流部を解き，枝の管端の解を管に渡す（S-06）
             for jn in 0..self.juncs.len() {
                 if let Err(error) = self.juncs[jn].solve(&mut self.pipes, &self.gas, &self.real) {
@@ -408,6 +619,26 @@ impl System {
                             k[2 + j] += sgn * f.y[j]; // E-V03
                         }
                     }
+                    if let Link::Cylinder { index, intake } = self.links[i][side] {
+                        // 弁を通る流束を筒内に足す（E-Z01，E-Z03，E-Z05．1 ゾーン．2 ゾーンで弁が開けば混ぜてある）
+                        let (f, area) = self.pipes[i].end_flux_value(side == 0);
+                        let sgn = if side == 0 { -area } else { area };
+                        let c = &mut self.cyls[index];
+                        c.k[MU] += sgn * f.m; // E-Z01
+                        c.k[UU] += sgn * f.e; // E-Z03
+                        for j in 0..NY {
+                            c.k[YU + j] += sgn * f.y[j]; // E-Z05
+                        }
+                        c.acc.hv += wgt * dt * sgn * f.e;
+                        if intake {
+                            c.acc.m_intake += wgt * dt * sgn * f.m;
+                        }
+                    }
+                }
+            }
+            for c in self.cyls.iter_mut() {
+                for j in 0..NQC {
+                    c.q[j] = a * c.q0[j] + b * (c.q[j] + dt * c.k[j]);
                 }
             }
             // (d) 容積を管と同じ係数で更新する
@@ -421,6 +652,10 @@ impl System {
             let name = self.vols[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
         }
+        if let Err(i) = self.cylinder_states(theta_start + omega * dt) {
+            let name = self.cyls[i].cfg.name.clone();
+            return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
+        }
         // 反応の段（S-04 の手順 4．容積は E-R11，E-R12）
         if self.reactions {
             if let Err(i) = self.react_volumes(dt) {
@@ -428,14 +663,43 @@ impl System {
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
         }
+        // 失敗しうる部分を全部の管で済ませてから，時刻を進める（途中で止めても，どの管も時刻が進んでいない）
         for i in 0..self.pipes.len() {
-            if let Err(error) = self.pipes[i].finish_step(dt) {
+            if let Err(error) = self.pipes[i].finish_react(dt) {
                 return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
             }
         }
+        for p in self.pipes.iter_mut() {
+            p.advance(dt);
+        }
         self.t += dt;
         self.steps += 1;
+        self.cycle_records(theta_start, theta_start + omega * dt);
         Ok(dt)
+    }
+
+    /// サイクルの終わりと吸気弁の閉じを見て記録する（S-08 の手順 8．E-Z13）．
+    fn cycle_records(&mut self, th0: f64, th1: f64) {
+        let Some(en) = self.engine else { return };
+        for c in self.cyls.iter_mut() {
+            let (a, b) = (th0 - c.cfg.offset, th1 - c.cfg.offset);
+            let iv = &c.cfg.intake;
+            let phi = iv.phase.value(en.rpm, en.load);
+            if iv.lift(a, phi) > 0.0 && iv.lift(b, phi) == 0.0 {
+                let mu = c.q[MU];
+                c.acc.m_ivc = c.q[MU] + c.q[MB];
+                c.acc.xb_ivc = (c.q[YU + 2] + c.q[YU + 3]) / mu; // E-Z13
+            }
+            let cyc = (b / CYCLE).floor() as i64;
+            if cyc != c.acc.cycle {
+                let u = c.q[UU];
+                let du = u - c.acc.u_start;
+                let rec = CycleRecord { cycle: c.acc.cycle as u64, du, work: c.acc.work, h_valves: c.acc.hv, q_wall: 0.0, residual: du - (-c.acc.work + c.acc.hv), m_ivc: c.acc.m_ivc, xb_ivc: c.acc.xb_ivc, m_intake: c.acc.m_intake };
+                c.last = Some(rec);
+                c.acc = crate::cylinder::Acc { u_start: u, cycle: cyc, ..Default::default() };
+            }
+        }
+        let _ = YB;
     }
 
     fn react_volumes(&mut self, dt: f64) -> Result<(), usize> {

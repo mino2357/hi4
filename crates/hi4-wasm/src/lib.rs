@@ -130,3 +130,39 @@ pub extern "C" fn hi4_bench_system(n: u32, steps: u32, reactions: u32) -> f64 {
     }
     s.time()
 }
+
+/// 段階 3a の測定の系：気筒 `ncyl` 個（それぞれ吸気の管と排気の管．各 `n` セル，長さ 0.3 m．外側は 1 気圧の容器）．3000 rpm．
+pub fn bench_engine(ncyl: usize, n: usize, real: bool) -> hi4_core::System {
+    use hi4_core::{CamPhase, CylinderConfig, CylinderInit, Engine, EndConfig, Geometry, Link, SystemParts, Valve};
+    use std::f64::consts::PI;
+    let g = RealGas::default();
+    let geom = Geometry { bore: 0.086, stroke: 0.086, rod: 0.1435, cr: 10.0 };
+    let valve = |o: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
+    let (p, t) = (101_325.0, 300.0);
+    let mut w = Warm::default();
+    let mut rho = p / (287.0 * t);
+    if real {
+        for _ in 0..30 {
+            rho = p / (g.props(t, rho, &Y_AIR, &mut w).map(|q| q.r).unwrap_or(288.0) * t);
+        }
+    }
+    let atm = EndConfig { psi: 1.0, p0: p, t0: t, y0: Y_AIR };
+    let (mut pipes, mut links, mut cyls) = (vec![], vec![], vec![]);
+    for k in 0..ncyl {
+        let mut c = PipeConfig::uniform(Gas::air(), n, 0.3, 0.04);
+        if real {
+            c.real = Some(g.clone());
+        }
+        pipes.push((c.clone(), vec![Prim { rho, u: 0.0, p, y: Y_AIR }; n]));
+        pipes.push((c, vec![Prim { rho, u: 0.0, p, y: Y_AIR }; n]));
+        links.push([Link::Fixed(atm), Link::Cylinder { index: k, intake: true }]);
+        links.push([Link::Cylinder { index: k, intake: false }, Link::Fixed(atm)]);
+        let cfg = CylinderConfig { name: format!("気筒 {k}"), geom, offset: k as f64 * PI, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028) };
+        // 初めの状態：下死点の 1 気圧，300 K からの等エントロピーの圧縮の値（気筒の位相に合わせる．上死点の近くで冷えすぎないように）
+        let r = geom.volume(PI) / geom.volume(PI - k as f64 * PI);
+        cyls.push((cfg, CylinderInit { p: p * r.powf(1.35), t: t * r.powf(0.35), y: Y_AIR, burned: None }));
+    }
+    let mut en = Engine::new(3000.0);
+    en.theta0 = PI;
+    hi4_core::System::build(SystemParts { pipes, cylinders: cyls, links, engine: Some(en), ..Default::default() }).expect("測定の系")
+}

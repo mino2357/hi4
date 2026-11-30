@@ -50,6 +50,8 @@ pub enum EndFail {
     Vacuum,
     /// 反復が決めた回数で止まらなかった
     NotConverged,
+    /// 入力か残差が有限でない（NaN など．区間の端を解にして進めない．外部のレビュー 3 の P0-3-1）
+    Invalid,
 }
 
 const MAX_ITER: u32 = 50;
@@ -103,7 +105,8 @@ fn boundary(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool) -> 
         let g = gv.gamma;
         let a0sq = g * gv.r * e.t0;
         let absq = a0sq - 0.5 * (g - 1.0) * u * u;
-        (u, if absq > 0.0 { g * p / absq } else { f64::NAN })
+        // 容器のよどみの状態から出せる流速の上限を超える試しの値では，ρ_b = γp/a_b² → ∞ の極限（残差は −∞ に発散する．NaN にしない）
+        (u, if absq > 0.0 { g * p / absq } else { f64::INFINITY })
     }
 }
 
@@ -167,6 +170,26 @@ pub fn solve_ideal(gas: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64) -> Result<E
 /// `h_out(ρ, p)` は流出の管端の比 enthalpy（生成 enthalpy を含む），`h_in` は容器の比全 enthalpy（E-E08）．
 pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: impl Fn(f64, f64) -> f64, h_in: f64) -> Result<EndState, EndFail> {
     stub!();
+    if !(c.rho.is_finite() && c.u.is_finite() && c.p.is_finite() && e.psi.is_finite() && e.p0.is_finite() && e.t0.is_finite() && h_in.is_finite()) {
+        return Err(EndFail::Invalid);
+    }
+    // 超音速の流出（管端の前提．外部のレビュー 3 の P0-3-2）：特性曲線がすべて管から出ていき，絞りがその質量流束を通せ，
+    // 容器の圧力が垂直衝撃波の後の圧力以下（衝撃波が管の中へ戻らない）なら，管端の状態は端のセルの状態そのもの
+    let ac = gas.sound(c.rho, c.p);
+    if e.psi > 0.0 && c.u >= ac {
+        let (g, mach) = (gas.gamma, c.u / ac);
+        let p2 = c.p * (1.0 + 2.0 * g / (g + 1.0) * (mach * mach - 1.0));
+        let cap = throat(gas, gv, &EndConfig { p0: 0.0, ..*e }, c.rho, c.u, c.p, true);
+        if c.rho * c.u <= cap && e.p0 <= p2 {
+            let m = c.rho * c.u;
+            let mut fy = [0.0; NY];
+            for k in 0..NY {
+                fy[k] = m * c.y[k];
+            }
+            let h = h_out(c.rho, c.p) + 0.5 * c.u * c.u;
+            return Ok(EndState { rho_b: c.rho, u_b: c.u, p_b: c.p, flux: Flux { m, mom: m * c.u + c.p, e: m * h, y: fy }, iters: 0, p_star: c.p, at_edge: false });
+        }
+    }
     let ps = rest_pressure(gas, c)?;
     let mut at_edge = false;
     let (p_b, iters) = if e.psi <= 0.0 || ps == e.p0 {
@@ -176,7 +199,10 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
         let (mut lo, mut hi) = if out { (e.p0, ps) } else { (ps, e.p0) };
         let (glo, _) = residual(gas, gv, c, e, lo, out);
         let (ghi, _) = residual(gas, gv, c, e, hi, out);
-        if glo.is_nan() || ghi.is_nan() || glo * ghi > 0.0 {
+        if glo.is_nan() || ghi.is_nan() {
+            return Err(EndFail::Invalid);
+        }
+        if glo * ghi > 0.0 {
             // 区間の端で符号が変わらない（流出が音速を超える所）：端の値を解とする
             let pick = if glo.abs() < ghi.abs() { lo } else { hi };
             at_edge = true;
@@ -189,8 +215,12 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
             loop {
                 it += 1;
                 let (gr, scale) = residual(gas, gv, c, e, p, out);
-                // 止める条件：残差が流束の大きさの 1e-12 以下か，挟んだ区間が圧力の 1e-13 以下（残差の評価に冪と差があり，丸めの上界の何倍もの雑音が乗るため）
-                if gr.abs() <= 1e-12 * scale || hi - lo <= 1e-13 * hi {
+                // 止める条件：残差が流束の大きさの 1e-12 以下か，挟んだ区間が圧力の 1e-13 以下（残差の評価に冪と差があり，丸めの上界の何倍もの雑音が乗るため）．
+                // 残差が無限（流速の上限を超える試しの値）なら止めない
+                if gr.is_nan() {
+                    return Err(EndFail::Invalid);
+                }
+                if (gr.is_finite() && gr.abs() <= 1e-12 * scale) || hi - lo <= 1e-13 * hi {
                     break (p, it);
                 }
                 if it >= MAX_ITER {

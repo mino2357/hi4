@@ -234,7 +234,7 @@ fn transmitted_via(m: f64, klc: f64, cpl: usize, flat: f64, eps: f64, volume: bo
         Prim { rho: rho0 * (1.0 + dp / P_ATM).powf(1.0 / G), u: dp / (rho0 * a), p: P_ATM + dp, y: y_air() }
     };
     let t_end = (l_side + lc) / a;
-    // 窓：平らな部分の始まりから front 波長の後の 2 波長（膨張室の中の立ち上がりが収まった部分．利用者の指摘）．後ろには 3 波長の余裕を置く（flat = front + 5）．
+    // 窓：平らな部分の始まりから front 波長の後の 2 波長（膨張室の中の立ち上がりが収まった部分．利用者の指摘）．後ろには 3 波長の余裕を置く（flat = front + 5．π/4，π/2 は front = 2，π は 10）．
     // 平らな部分は初めの列で [1.5λ, (1.5 + flat)λ]．l_side + lc だけ進むと，下流の管の原点から同じ位置に来る
     let front = flat - 5.0;
     let centre = (2.5 + front) * lam;
@@ -267,14 +267,19 @@ fn transmitted_via(m: f64, klc: f64, cpl: usize, flat: f64, eps: f64, volume: bo
 }
 
 
-/// K-57 の透過の比の列（波長あたりのセルの数 64，128，256）．
+/// K-57 の透過の比の列（波長あたりのセルの数 64，128，256）．6 本の計算（3 つの格子 × 膨張室の有無）はスレッドで並べて走らせる．
 fn k57_series(klc: f64, flat: f64, eps: f64) -> [(f64, f64); 3] {
     let m: f64 = 4.0;
     let tl = 10.0 * (1.0 + 0.25 * (m - 1.0 / m).powi(2) * klc.sin().powi(2)).log10();
     let exact = 10f64.powf(-tl / 20.0);
-    [64, 128, 256].map(|cpl| {
-        let r = transmitted_junction(m, klc, cpl, flat, eps) / transmitted_junction(1.0, klc, cpl, flat, eps);
-        println!("K-57 kLc {klc:.4}，波長あたり {cpl} セル：透過の比 {r:.6}（式 {exact:.6}，TL {:.4} dB，式 {tl:.4} dB）", -20.0 * r.log10());
+    let cpls = [64, 128, 256];
+    let amps: Vec<f64> = std::thread::scope(|sc| {
+        let hs: Vec<_> = cpls.iter().flat_map(|&cpl| [m, 1.0].map(|mm| sc.spawn(move || transmitted_junction(mm, klc, cpl, flat, eps)))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    std::array::from_fn(|i| {
+        let r = amps[2 * i] / amps[2 * i + 1];
+        println!("K-57 kLc {klc:.4}，波長あたり {} セル：透過の比 {r:.6}（式 {exact:.6}，TL {:.4} dB，式 {tl:.4} dB）", cpls[i], -20.0 * r.log10());
         (r, exact)
     })
 }
@@ -282,8 +287,13 @@ fn k57_series(klc: f64, flat: f64, eps: f64) -> [(f64, f64); 3] {
 /// K-57：膨張室（断面積の比 4．合流部でつなぐ形．S-07 の手順 2）の透過損失に，透過の振幅の比が次数 1 で収束する（判定 B．$kL_c = \pi/4$，$\pi/2$）．
 #[test]
 fn k57_e_p02_e_j02_expansion_chamber() {
-    for klc in [PI / 4.0, PI / 2.0] {
-        let e = k57_series(klc, 9.0, 1e-4).map(|(r, x)| (r - x).abs());
+    let flat: f64 = std::env::var("HI4_K57_FLAT").ok().and_then(|v| v.parse().ok()).unwrap_or(7.0);
+    let res: Vec<[(f64, f64); 3]> = std::thread::scope(|sc| {
+        let hs: Vec<_> = [PI / 4.0, PI / 2.0].map(|klc| sc.spawn(move || k57_series(klc, flat, 1e-4))).into_iter().collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (klc, r) in [PI / 4.0, PI / 2.0].iter().zip(res) {
+        let e = r.map(|(r, x)| (r - x).abs());
         judge_b(&format!("K-57 透過の比（kLc = {klc:.4}）"), e, 1.0, 1e-9);
     }
 }

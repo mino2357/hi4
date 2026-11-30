@@ -40,7 +40,16 @@ pub struct Heat {
     pub tw: f64,
 }
 
-const RE_LAM: f64 = 2300.0;
+/// 層流と乱流を混ぜる区間の Reynolds 数（E-F02．外部のレビュー 3 の P1-4-1）．
+const RE_LO: f64 = 2100.0;
+const RE_HI: f64 = 4000.0;
+
+/// E-F02：層流と乱流を混ぜる重み $w = 3\tau^2 - 2\tau^3$，$\tau = (Re - 2100)/1900$（$[0, 1]$ に切る）．
+#[inline]
+pub fn transition_weight(re: f64) -> f64 {
+    let t = ((re - RE_LO) / (RE_HI - RE_LO)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// E-F01：Reynolds 数．
 #[inline]
@@ -54,16 +63,18 @@ fn f_turb(fr: &Friction, re: f64) -> f64 {
     fr.kf * 0.0791 * re.powf(-0.25)
 }
 
-/// E-F03：壁面のせん断応力（層流は $f$ を通さない形．$u = 0$ で厳密に $0$）．
+/// E-F03：壁面のせん断応力（層流の項は $f$ を通さない形．$u = 0$ で厳密に $0$．層流と乱流は E-F02 の重みで混ぜる）．
 #[inline]
 pub fn shear(gas: &Gas, fr: &Friction, rho: f64, u: f64, d: f64) -> f64 {
     stub!();
     let re = reynolds(gas, rho, u, d);
-    if re < RE_LAM {
-        fr.kf * fr.f_re * gas.mu * u / (2.0 * d)
-    } else {
-        f_turb(fr, re) * 0.5 * rho * u * u.abs()
+    let lam = fr.kf * fr.f_re * gas.mu * u / (2.0 * d);
+    let w = transition_weight(re); // E-F02
+    if w == 0.0 {
+        return lam;
     }
+    let turb = f_turb(fr, re) * 0.5 * rho * u * u.abs();
+    if w == 1.0 { turb } else { (1.0 - w) * lam + w * turb }
 }
 
 /// E-F04：熱伝達率（層流は Nusselt 数 3.66．乱流は Reynolds–Colburn で，下限は層流の値）．
@@ -73,10 +84,12 @@ pub fn heat_coeff(gas: &Gas, fr: Option<&Friction>, ht: &Heat, rho: f64, u: f64,
     let cp = gas.cp();
     let lam = 3.66 * cp * gas.mu / (gas.pr * d);
     let re = reynolds(gas, rho, u, d);
+    let w = transition_weight(re); // E-F02
     let h = match fr {
-        Some(fr) if re >= RE_LAM => {
+        Some(fr) if w > 0.0 => {
             let g = f_turb(fr, re) * rho * u.abs();
-            (0.5 * g * cp * gas.pr.powf(-2.0 / 3.0)).max(lam)
+            let turb = (0.5 * g * cp * gas.pr.powf(-2.0 / 3.0)).max(lam);
+            if w == 1.0 { turb } else { (1.0 - w) * lam + w * turb }
         }
         _ => lam,
     };
