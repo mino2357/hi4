@@ -409,11 +409,14 @@ fn orifice_error(inflow: bool, r: f64, n: usize) -> f64 {
 /// K-33：絞りを通る定常の流れの質量流量（流入と流出．圧力比 0.9，0.7，0.3．判定 B）．
 #[test]
 fn k33_e_e06_e_e07_orifice_flow() {
-    for inflow in [true, false] {
-        for r in [0.9, 0.7, 0.3] {
-            let e = [25, 50, 100].map(|n| orifice_error(inflow, r, n));
-            judge_b(&format!("K-33 絞り（流入 {inflow}，圧力比 {r}）"), e, 2.0, 1e-9);
-        }
+    // 18 本の計算（6 つの条件 × 3 つの格子）はスレッドで並べて走らせる
+    let cases: Vec<(bool, f64)> = [true, false].iter().flat_map(|&i| [0.9, 0.7, 0.3].map(move |r| (i, r))).collect();
+    let errs: Vec<[f64; 3]> = std::thread::scope(|sc| {
+        let hs: Vec<_> = cases.iter().map(|&(inflow, r)| sc.spawn(move || [25, 50, 100].map(|n| orifice_error(inflow, r, n)))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (&(inflow, r), e) in cases.iter().zip(errs) {
+        judge_b(&format!("K-33 絞り（流入 {inflow}，圧力比 {r}）"), e, 2.0, 1e-9);
     }
 }
 

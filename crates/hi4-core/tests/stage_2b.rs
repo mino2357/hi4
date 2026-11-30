@@ -127,7 +127,8 @@ fn k54_e_j02_pulse_reflection() {
 /// K-55：容積による合流部を通る定常の流れ（流れ込む管の Mach 数 0.2 の近く）の全圧の損失が，流れ込む側の動圧の 1 倍に収束する（判定 B）．
 #[test]
 fn k55_e_v02_volume_junction_loss() {
-    let e = [25, 50, 100].map(|n| {
+    // 3 つの格子はスレッドで並べて走らせる
+    let e: [f64; 3] = std::thread::scope(|sc| [25, 50, 100].map(|n| sc.spawn(move || {
         let src = Link::Fixed(EndConfig { psi: 0.5, p0: 1.25 * P_ATM, t0: T_ATM, y0: y_air() });
         let out = Link::Fixed(EndConfig { psi: 0.5, p0: P_ATM, t0: T_ATM, y0: y_air() });
         let bound = 2.0 * closed(n, 1.0).area[0] / n as f64;
@@ -141,7 +142,7 @@ fn k55_e_v02_volume_junction_loss() {
         let ratio = (w.p + dynp - pv) / dynp;
         println!("K-55（{n} セル）：Mach {mach:.4}，全圧の損失 / 動圧 {ratio:.8}");
         (ratio - 1.0).abs()
-    });
+    })).map(|h| h.join().unwrap()));
     judge_b("K-55 全圧の損失 / 動圧", e, 1.0, 1e-9);
 }
 

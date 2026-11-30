@@ -79,7 +79,7 @@
 npm run scope -- P-23 D-09      # その番号の作業で読むファイル（-- --files で名前だけ）
 npm run index                   # 点検して索引を作り直す
 npm run check                   # 点検と，索引が最新か（CI も同じものを実行する）
-npm run verify                  # 実装の完了の判定（check，照合，clippy，test，WebAssembly の作成）
+npm run verify                  # 実装の完了の判定（check，照合，clippy，test（test-opt で同時に），WebAssembly の作成）
 npm run decide -- 採用 P-02 P-03          # 利用者が決めた採否を記録（採用／不採用／候補）
 npm run decide -- 承認 R-01 R-02          # 利用者が承認した要件を記録（承認／案）
 npm run decide -- 決定 Q-03 "G-05 のまま"  # 利用者が決めた未決の内容を記録
@@ -118,7 +118,7 @@ npm run graph -- --md                # 式の地図を Markdown の 1 ファイ�
 3. **書かないテスト**：四則演算や 1 式を計算し直すだけのテスト，決めた数を貼り付けただけのスナップショット，内部の欄に依存するテスト．どのテストも，確かめることの番号（関数の名前を `k20_…` で始める）か保存の検査に紐づける．
 4. **式の番号の印**：式を実装した所に `// E-xx` を書く．`npm run verify` が，承認した仕様の「照合する式」「照合する確かめること」がコードとテストにあるかを調べる．
 5. **異常**：密度，圧力，温度が正で有限であることは，内側のループでは `debug_assert!`．`step()` の境界と，反復の解き方が求まらなかったときは，リリースの作成（WebAssembly を含む）でも `Result` の誤りを返す（値を丸めて続けない）．
-6. **完了の判定**：`npm run verify`（文書の点検 → 照合 → `cargo clippy -D warnings` → `cargo test --release` → WebAssembly の作成）が通ること．
+6. **完了の判定**：`npm run verify`（文書の点検 → 照合 → `cargo clippy -D warnings` → テスト（テスト用のプロファイル `test-opt`：release の最適化 ＋ debug_assert ＋ 桁あふれの検査．テストの実行ファイルを同時に走らせる） → WebAssembly の作成）が通ること．
 7. **構成**：`crates/hi4-core`（物理．ブラウザに依存しない），`crates/hi4-wasm`（薄い窓口），`crates/hi4-bench`（速さの測定），`web/`（画面．コアが落ち着いてから）．
 
 ## そのほか
