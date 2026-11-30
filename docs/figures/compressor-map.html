@@ -1,0 +1,138 @@
+<title>コンプレッサの map の数値</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* 1 段組の読み物．図は幅いっぱい，図ごとに「何が見えるか」を 1 行で先に書く */
+:root{--bg:#f9f9f9;--surf:#ffffff;--fg:#191919;--mute:#666666;--grid:#e7e7e7;--axis:#c2c2c2;--soft:#eef1f4;--accent:#1757ac;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--crit:#dc3c3d;
+  --body:"Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0b0b0b;--surf:#191919;--fg:#efefef;--mute:#9c9c9c;--grid:#303030;--axis:#474747;--soft:#20252b;--accent:#84b9f3;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--crit:#eb6263;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.8;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 56px}
+main{max-width:46rem;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:1.55rem;line-height:1.35;margin:0;text-wrap:balance}
+h2{font-size:1.15rem;line-height:1.5;margin:22px 0 0;padding-top:18px;border-top:1px solid var(--axis);text-wrap:balance}
+p,ul{margin:0}ul{padding-left:1.4em;display:flex;flex-direction:column;gap:4px}
+.lead,small,.note{color:var(--mute)}.note{font-size:.9rem}
+.fig{background:var(--surf);border:1px solid var(--grid);border-radius:6px;padding:12px 10px 8px;position:relative}
+.fig svg{display:block;width:100%;height:auto;font-family:var(--body)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:.85rem;color:var(--mute);padding:0 6px 6px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:6px}
+.tip{position:absolute;pointer-events:none;background:var(--surf);border:1px solid var(--axis);border-radius:4px;padding:6px 9px;font-size:.8rem;line-height:1.5;
+  font-variant-numeric:tabular-nums;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.tip b{font-weight:600}.tip i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.eq{overflow-x:auto;padding:4px 0}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:30rem;font-size:.88rem;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--grid)}th{background:var(--soft);font-weight:600}
+th:first-child,td:first-child{text-align:left}
+details summary{cursor:pointer;color:var(--accent)}
+.q{background:var(--soft);border-left:3px solid var(--accent);padding:14px 16px}
+mjx-container{color:var(--fg)}
+</style>
+<script>window.MathJax={tex:{inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']]},svg:{fontCache:'global'}};</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
+<main>
+<h1>コンプレッサの map を数値にするとどう見えるか</h1>
+<p class="lead">翼車の径 52 mm，入口 100 kPa・298 K．曲線の定数は説明のために置いた値で，特定の過給機のデータではない．図の上に指を置くと値が出る．</p>
+
+<h2>1. 圧力比：形はそれらしいが，高回転で大きすぎる</h2>
+<p>横軸は質量流量 \(\dot m_c\)，縦軸は圧力比 \(\Pi_c\)．丸はサージの境（山の頂上．これより左は不安定）．破線の部分は揚程係数が負（\(\Psi_c\lt 0\)）．</p>
+<div class="fig" id="f1"></div>
+<ul>
+<li>160 000 rpm，0.12 kg/s で \(\Pi_c=2.40\)．2.0 L 級の全開の点として桁は合う．</li>
+<li>200 000 rpm では最大 4.57．この径の実物はもっと低いはず（記憶による．メーカーの map とは照らしていない）．翼の先端の Mach 数への依存を入れていないため．</li>
+<li>山の右側は急に落ちる．3 次式の性質．</li>
+</ul>
+<details><summary>数値の表</summary><div class="tw" id="t1"></div></details>
+
+<h2>2. 出口の温度：いまの式は，右側で破綻する</h2>
+<p>120 000 rpm での，出口のよどみ温度．いまの式は，仕事を「揚程 ÷ 効率」で求めるので，揚程が負になると仕事も負になり，温度が絶対零度を下回る．</p>
+<div class="fig" id="f2"></div>
+<p>直す案は，翼車が気体にする仕事を Euler の式で持つ．\(\sigma\) は slip factor（ここでは 0.85），\(U_c\) は翼の先端の周速．</p>
+<div class="eq">\[\Delta h_0=\sigma\,U_c^{2}\]</div>
+<p>仕事は流量によらず正なので，温度は破綻しない（図の橙の線．115 °C で一定）．</p>
+
+<h2>3. 効率：置くのをやめて，導く</h2>
+<p>同じ 120 000 rpm．いまの式は，私が置いた 2 次式に下限 0.30 を付けたもの．案では，効率を置かずに次の式で導く．</p>
+<div class="eq">\[\eta_c=\frac{\Psi_c\cdot\tfrac12U_c^{2}}{\Delta h_0}=\frac{\Psi_c}{2\sigma}\]</div>
+<div class="fig" id="f3"></div>
+<ul>
+<li>案の効率の最大は \(\Psi_{max}/(2\sigma)=1.10/1.70=0.65\)．0.75 にするなら \(\Psi_{max}=1.28\)．</li>
+<li>案では，効率の最大がサージの境に来る．実物ではもう少し右にある（翼の後退角を入れれば動かせるが，まずは入れない）．</li>
+<li>右側で効率が負になるのは，仕事をしているのに圧力が下がる（絞りとして働く）ことを表す．</li>
+</ul>
+
+<h2>4. お聞きしたいこと（はい／いいえ）</h2>
+<div class="q"><p>コンプレッサの仕事を Euler の式（\(\Delta h_0=\sigma U_c^2\)）で持ち，効率はそこから導く形に書き換えてよいですか？</p></div>
+<p class="note">「はい」なら，書き換えて同じ図を作り直す．高回転で圧力比が大きすぎる点（1 節）は，その次に 1 つの問いとして聞く．</p>
+</main>
+<script>
+// 式の値（説明のための定数）
+const D=0.052,Psi0=1.04,H=0.03,W=0.03,emax=0.75,emin=0.30,Popt=0.10,cp=1005,T0=298,rho=100e3/287/T0,A=Math.PI/4*D*D,sig=0.85;
+const U=N=>0.5*D*N*2*Math.PI/60, Phi=(m,N)=>m/(rho*A*U(N));
+const Psi=(m,N)=>{const x=Phi(m,N)/W-1;return Psi0+H*(1+1.5*x-0.5*x*x*x)};
+const Pi=(m,N)=>{const b=1+Psi(m,N)*U(N)**2/(2*cp*T0);return b>0?b**3.5:0};
+const etaOld=(m,N)=>Math.max(emax*(1-((Phi(m,N)-Popt)/Popt)**2),emin);
+const ToutOld=(m,N)=>T0+Psi(m,N)*0.5*U(N)**2/cp/etaOld(m,N)-273.15;
+const ToutNew=(m,N)=>T0+sig*U(N)**2/cp-273.15;
+const etaNew=(m,N)=>Psi(m,N)/(2*sig);
+const NS='http://www.w3.org/2000/svg';
+function el(n,a,p,t){const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;p&&p.appendChild(e);return e}
+function chart(id,o){
+  const host=document.getElementById(id),Wd=720,Ht=o.h||380,L=58,R=o.right||20,T=16,B=46;
+  const lg=document.createElement('div');lg.className='legend';
+  o.series.forEach(s=>{const d=document.createElement('span');d.innerHTML='<i style="background:var('+s.c+')"></i>'+s.name;lg.appendChild(d)});host.appendChild(lg);
+  const svg=el('svg',{viewBox:`0 0 ${Wd} ${Ht}`,role:'img','aria-label':o.label},null);host.appendChild(svg);
+  const X=x=>L+(x-o.x0)/(o.x1-o.x0)*(Wd-L-R),Y=y=>Ht-B-(y-o.y0)/(o.y1-o.y0)*(Ht-T-B);
+  o.yt.forEach(v=>{el('line',{x1:L,x2:Wd-R,y1:Y(v),y2:Y(v),stroke:'var(--grid)','stroke-width':1},svg);
+    el('text',{x:L-8,y:Y(v)+4,'text-anchor':'end','font-size':13,fill:'var(--mute)'},svg,o.yf?o.yf(v):v)});
+  o.xt.forEach(v=>el('text',{x:X(v),y:Ht-B+18,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},svg,v.toFixed(2)));
+  el('line',{x1:L,x2:Wd-R,y1:Ht-B,y2:Ht-B,stroke:'var(--axis)','stroke-width':1},svg);
+  el('text',{x:(L+Wd-R)/2,y:Ht-8,'text-anchor':'middle','font-size':13,fill:'var(--mute)'},svg,'質量流量 [kg/s]');
+  el('text',{x:14,y:(T+Ht-B)/2,'text-anchor':'middle','font-size':13,fill:'var(--mute)',transform:`rotate(-90 14 ${(T+Ht-B)/2})`},svg,o.ylabel);
+  (o.refs||[]).forEach(r=>{el('line',{x1:L,x2:Wd-R,y1:Y(r.y),y2:Y(r.y),stroke:'var('+(r.c||'--axis')+')','stroke-width':1.5,'stroke-dasharray':'2 4'},svg);
+    el('text',r.left?{x:L+6,y:Y(r.y)+16,'text-anchor':'start','font-size':12,fill:'var(--mute)'}:{x:Wd-R-4,y:Y(r.y)-6,'text-anchor':'end','font-size':12,fill:'var(--mute)'},svg,r.t)});
+  const n=440,dx=(o.x1-o.x0)/n;
+  o.series.forEach(s=>{
+    // 条件（dash）が変わる所で線を分ける
+    let seg=[],dash=null;const flush=()=>{if(seg.length>1)el('polyline',{points:seg.join(' '),fill:'none',stroke:'var('+s.c+')','stroke-width':2,'stroke-linejoin':'round','stroke-linecap':'round','stroke-dasharray':dash?'5 5':'none'},svg)};
+    for(let i=0;i<=n;i++){const x=o.x0+i*dx,y=s.f(x);if(y<o.y0||y>o.y1){flush();seg=[];continue}
+      const d=s.dash?s.dash(x):false;if(dash!==null&&d!==dash&&seg.length){const last=seg[seg.length-1];flush();seg=[last]}dash=d;seg.push(X(x).toFixed(1)+','+Y(y).toFixed(1))}
+    flush();
+    (s.dots||[]).forEach(x=>el('circle',{cx:X(x),cy:Y(s.f(x)),r:5,fill:'var('+s.c+')',stroke:'var(--surf)','stroke-width':2},svg));
+    if(s.lab)el('text',{x:X(s.lab[0])+(s.lab[2]||0),y:Y(s.lab[1]),'font-size':13,'font-weight':600,fill:'var(--fg)','text-anchor':s.lab[3]||'start'},svg,s.short||s.name);
+  });
+  // ホバー：縦線と値
+  const cross=el('line',{y1:T,y2:Ht-B,stroke:'var(--axis)','stroke-width':1,visibility:'hidden'},svg);
+  const tip=document.createElement('div');tip.className='tip';tip.hidden=true;host.appendChild(tip);
+  const move=ev=>{const r=svg.getBoundingClientRect(),px=(ev.clientX-r.left)/r.width*Wd;let x=o.x0+(px-L)/(Wd-L-R)*(o.x1-o.x0);
+    if(x<o.x0||x>o.x1){leave();return}x=Math.round(x*200)/200;
+    cross.setAttribute('x1',X(x));cross.setAttribute('x2',X(x));cross.setAttribute('visibility','visible');
+    tip.innerHTML='<b>'+x.toFixed(3)+' kg/s</b><br>'+o.series.map(s=>'<i style="background:var('+s.c+')"></i>'+(s.short||s.name)+'：'+o.fmt(s.f(x))).join('<br>');
+    tip.hidden=false;const hr=host.getBoundingClientRect();let lx=ev.clientX-hr.left+14;if(lx+tip.offsetWidth>hr.width-4)lx=ev.clientX-hr.left-tip.offsetWidth-14;
+    tip.style.left=Math.max(4,lx)+'px';tip.style.top='44px'};
+  const leave=()=>{cross.setAttribute('visibility','hidden');tip.hidden=true};
+  svg.addEventListener('pointermove',move);svg.addEventListener('pointerdown',move);svg.addEventListener('pointerleave',leave);
+}
+const speeds=[[80e3,'--s1'],[120e3,'--s2'],[160e3,'--s3'],[200e3,'--s4']];
+const surge=N=>2*W*rho*A*U(N);
+chart('f1',{label:'回転数ごとの圧力比と流量',x0:0,x1:0.22,y0:0,y1:5,xt:[0,0.05,0.10,0.15,0.20],yt:[0,1,2,3,4,5],ylabel:'圧力比 Π_c',right:20,
+  refs:[{y:1,t:'Π_c = 1（入口と同じ圧力）',left:true}],fmt:v=>'Π_c = '+v.toFixed(2),
+  series:speeds.map(([N,c])=>({name:(N/1000)+' 000 rpm',c,f:m=>Pi(m,N),dash:m=>Psi(m,N)<0,dots:[surge(N)],lab:[0.004,Pi(0,N)+0.22,0]}))});
+chart('f2',{label:'出口のよどみ温度',x0:0,x1:0.22,y0:-500,y1:300,xt:[0,0.05,0.10,0.15,0.20],yt:[-400,-200,0,200],ylabel:'出口のよどみ温度 [°C]',h:340,
+  refs:[{y:-273.15,t:'絶対零度（−273 °C）',c:'--crit'}],fmt:v=>v.toFixed(0)+' °C',
+  series:[{name:'いまの式（揚程 ÷ 効率）',short:'いまの式',c:'--s1',f:m=>ToutOld(m,120e3),lab:[0.15,-60,-8,'end']},
+          {name:'案（Euler の式）',short:'案',c:'--s2',f:m=>ToutNew(m,120e3),lab:[0.19,150,0]}]});
+chart('f3',{label:'効率',x0:0,x1:0.22,y0:-1,y1:1,xt:[0,0.05,0.10,0.15,0.20],yt:[-1,-0.5,0,0.5,1],yf:v=>v.toFixed(1),ylabel:'効率 η_c',h:340,
+  refs:[{y:0,t:''}],fmt:v=>'η_c = '+v.toFixed(2),
+  series:[{name:'いまの式（置いた 2 次式）',short:'いまの式',c:'--s1',f:m=>etaOld(m,120e3),lab:[0.118,0.86,0]},
+          {name:'案（Ψ_c / 2σ）',short:'案',c:'--s2',f:m=>etaNew(m,120e3),dots:[surge(120e3)],lab:[0.165,-0.55,8]}]});
+// 表
+(function(){const ms=[0,0.03,0.06,0.09,0.12,0.15,0.18];let h='<table><tr><th>流量 [kg/s]</th>'+speeds.map(s=>'<th>'+s[0]/1000+' 000 rpm</th>').join('')+'</tr>';
+  h+='<tr><td>サージの境 [kg/s]</td>'+speeds.map(s=>'<td>'+surge(s[0]).toFixed(3)+'</td>').join('')+'</tr>';
+  ms.forEach(m=>{h+='<tr><td>'+m.toFixed(2)+'</td>'+speeds.map(s=>'<td>'+(Pi(m,s[0])>0.3?Pi(m,s[0]).toFixed(2):'–')+'</td>').join('')+'</tr>'});
+  document.getElementById('t1').innerHTML=h+'</table>'})();
+</script>

@@ -1,0 +1,12 @@
+[package]
+name = "hi4-core"
+description = "直列 4 気筒・直噴・ターボ過給ガソリン機関の 1 次元シミュレータの物理のコア（ブラウザに依存しない）"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[features]
+# 空の実装：テストが実装の前に FAIL することを確かめるためだけに使う（S-01）
+stub = []

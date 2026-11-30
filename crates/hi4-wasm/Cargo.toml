@@ -1,0 +1,12 @@
+[package]
+name = "hi4-wasm"
+description = "hi4-core を WebAssembly に出す薄い窓口"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hi4-core = { path = "../hi4-core" }
