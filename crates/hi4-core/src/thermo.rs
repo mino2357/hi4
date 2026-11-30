@@ -231,7 +231,7 @@ impl RealGas {
         let d = h_rt(&fuel, 999.999_999_9) * 999.999_999_9 - (h_rt(&[fuel[1], fuel[1]], 1000.0) * 1000.0);
         fuel[1][5] += d;
         let m_a = (2.0 * M_O + 3.76 * 2.0 * M_N) / 4.76;
-        RealGas { fuel, m_f, n_c, y_hc, m_a, t_lo: 1000.0, t_hi: 1400.0, mu: 1.8e-5, pr: 0.71, mw, count: Default::default() }
+        RealGas { fuel, m_f, n_c, y_hc, m_a, t_lo: 1200.0, t_hi: 1600.0, mu: 1.8e-5, pr: 0.71, mw, count: Default::default() }
     }
 
     /// 数えた回数を返して 0 に戻す．

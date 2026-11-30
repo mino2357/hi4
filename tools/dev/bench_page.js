@@ -32,7 +32,7 @@ const out=document.getElementById('out'),go=document.getElementById('go');
 go.addEventListener('click',async()=>{go.disabled=true;out.textContent='測っています…';await new Promise(r=>setTimeout(r,50));
  try{const {instance}=await WebAssembly.instantiate(bytes,{});const f=instance.exports.hi4_bench_pipe_mode;
   const names=['比熱が一定の空気','6 成分の空気 300 K','既燃ガス 1150 K','既燃ガス 2000 K','新気と既燃ガスの境目'];
-  const ref=['1.231656e-1','2.563348e-3','1.359202e-3','1.040445e-3','1.452999e-3'];
+  const ref=['1.231656e-1','2.563348e-3','1.359203e-3','1.040445e-3','1.452999e-3'];
   const lines=[];
   for(let m=0;m<5;m++){const st=m===0?10000:200;f(750,20,m);
    const t0=performance.now();const t=f(750,st,m);const s=(performance.now()-t0)/1000;

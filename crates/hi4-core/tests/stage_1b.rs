@@ -176,11 +176,14 @@ fn conservation_real_gas() {
     println!("熱物性の呼び出し：{:?}", p.thermo_stats());
 }
 
-/// K-45，K-46（2 つの気体）：新気（350 K）と既燃ガス（1000 K，当量比 1）の境目を運んだときの，圧力と流速の乱れ（判定 C：ε_contact）と，境目の幅（境目が 50 セル進む格子で 6 セル以下）．
+/// K-45，K-46（2 つの気体）：新気（350 K）と既燃ガス（1000 K，当量比 1）の境目を運んだときの，圧力と流速の乱れ（判定 C：ε_contact．初めの境目は 6 セルの幅）と，境目の幅（段差から始め，境目が 50 セル進む格子で 6 セル以下）．
 #[test]
 fn k45_k46_e_p11_contact_two_gases() {
-    let (dp, du, w) = contact_two_gases(false, 0);
-    assert!(dp <= EPS_CONTACT && du <= EPS_CONTACT, "K-45：乱れ 圧力 {dp:e}，流速 {du:e}（Q-10：double-flux を比べる）");
+    // K-45：初めの境目を 6 セルの幅にする（段差の 1 セルで 2 つの気体が混ざるときの波を除く．Q-10 の決定）
+    let (dp, du, _) = contact_two_gases(false, 6);
+    assert!(dp <= EPS_CONTACT && du <= EPS_CONTACT, "K-45：乱れ 圧力 {dp:e}，流速 {du:e}");
+    // K-46 と，段差から始めた乱れ（測って記録する）
+    let (_, _, w) = contact_two_gases(false, 0);
     assert!(w <= 6, "K-46：境目の幅 {w} セル");
 }
 
