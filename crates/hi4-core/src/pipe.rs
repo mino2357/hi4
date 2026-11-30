@@ -46,6 +46,8 @@ pub struct PipeConfig {
     pub double_flux: bool,
     /// CO と NO の反応速度（段階 1c．S-04）．6 成分の気体のときだけ効く．既定は切る
     pub reactions: bool,
+    /// 触媒の担体の管か（`PipeConfig::monolith` で作ると真．壁の熱容量は付けられない．外部のレビュー 3 の P0-1）
+    pub monolith: bool,
 }
 
 /// 勾配の制限関数．
@@ -62,6 +64,7 @@ impl PipeConfig {
         let mut c = Self::uniform(gas, n, length, d_h);
         c.area = vec![ofa * a_front; n + 1];
         c.friction = Some(Friction { kf: 1.0, f_re: 14.2 });
+        c.monolith = true;
         c
     }
 
@@ -83,6 +86,7 @@ impl PipeConfig {
             limiter: Limiter::Mc,
             double_flux: false,
             reactions: false,
+            monolith: false,
         }
     }
 }
@@ -96,6 +100,10 @@ pub enum Error {
     End { left: bool, fail: EndFail, time: f64 },
     /// 反応の段で，拘束しない平衡か NO の式が解けなかった（状態はステップの前に戻してある）
     Chemistry { cell: usize, time: f64 },
+    /// 合流部の反復が求まらなかった（数値の失敗．設定の誤りとは分ける．外部のレビュー 3 の P0-2-3）
+    Junction(&'static str),
+    /// 源の項が刻みに対して硬すぎる（摩擦の減衰の速さ × 刻み が 1 を超えるか，壁の時定数が刻みの 10 倍より短い．外部のレビュー 3 の P1-5）
+    Stiff { cell: usize, time: f64 },
     /// 設定が正しくない
     Config(&'static str),
 }
@@ -195,6 +203,11 @@ pub struct Pipe {
     /// 外へ出た熱の積算 [J]（E-U01 の $h_e A_e (T_w - T_{amb})$），ステップの初めの値
     qout: f64,
     qout0: f64,
+    /// 源の項の硬さ（段 0 の右辺で求める）：摩擦の減衰の速さの最大 [1/s] とそのセル，壁の時定数の最小 [s] とそのセル
+    stiff_fric: (f64, usize),
+    stiff_wall: (f64, usize),
+    /// これまでの最大の（摩擦の減衰の速さ × 刻み）と，最小の（壁の時定数 / 刻み）
+    stiff_seen: (f64, f64),
     /// 管端の状態（左，右．流速は管の正の向き）．端のセルの勾配に使う
     bnd: [Prim; 2],
     vessel: [Vessel; 2],
@@ -292,6 +305,9 @@ impl Pipe {
         }
         // 壁の熱容量（S-07 の手順 3）：内側の面積は E-P03 の熱の項と同じ 4V/D
         let (mut tw, mut cw, mut ae) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        if cfg.wall_mass.is_some() && cfg.monolith {
+            return Err(Error::Config("触媒の担体の管には壁の熱容量を付けられない（担体の暖機 E-U02 は R-09 の範囲の外）"));
+        }
         if let Some(wm) = cfg.wall_mass {
             let Some(ht) = cfg.heat else {
                 return Err(Error::Config("壁の熱容量には，壁の熱の設定（初めの壁温と倍率）が要る"));
@@ -358,6 +374,9 @@ impl Pipe {
             ae,
             qout: 0.0,
             qout0: 0.0,
+            stiff_fric: (0.0, 0),
+            stiff_wall: (f64::INFINITY, 0),
+            stiff_seen: (0.0, f64::INFINITY),
             bnd: [init[0], init[n - 1]],
             vessel,
             cfg,
@@ -407,6 +426,10 @@ impl Pipe {
     /// セルの中心の位置（左の端から）．
     pub fn x(&self, i: usize) -> f64 {
         self.cfg.dx[..i].iter().sum::<f64>() + 0.5 * self.cfg.dx[i]
+    }
+    /// これまでの源の項の硬さ：最大の（摩擦の減衰の速さ × 刻み）と，最小の（壁の時定数 / 刻み）．
+    pub fn stiffness(&self) -> (f64, f64) {
+        self.stiff_seen
     }
     /// 壁温（セルごと）．壁の熱容量が無ければ固定の値（E-U00）．
     pub fn wall_temperature(&self, i: usize) -> f64 {
@@ -771,6 +794,13 @@ impl Pipe {
                 None => 0.0,
             };
             self.k[1][i] = (-(ar * fr.mom - al * fl.mom) + p * (ar - al)) / v - 4.0 / d * tau;
+            // 摩擦の減衰の速さ（u についての線形化．乱流は u|u| の微分で 2 倍）．u = 0 では層流の式の極限
+            if let Some(fr) = &self.cfg.friction {
+                let lam = if u.abs() > 0.0 { 8.0 * tau.abs() / (rho * d * u.abs()) } else { 2.0 * fr.kf * fr.f_re * mu / (rho * d * d) };
+                if lam > self.stiff_fric.0 {
+                    self.stiff_fric = (lam, i);
+                }
+            }
             // E-P03：全エネルギー．E-F04，E-F05：壁の熱
             let qw = match &self.cfg.heat {
                 Some(ht) => {
@@ -787,6 +817,14 @@ impl Pipe {
             self.qwall += q_gas;
             if let Some(wm) = &self.cfg.wall_mass {
                 self.ktw[i] = wall::wall_rate(self.cw[i], q_gas, wm.h_e, self.ae[i], wm.t_amb, self.tw[i]); // E-U01
+                // 壁の時定数 C_w / (h_c A_i + h_e A_e)（h_c は q_w / (T_w − T) から．差が 0 なら熱伝達率を直接求めない分，飛ばす）
+                let dtw = self.tw[i] - self.temp[i];
+                if dtw != 0.0 {
+                    let tau_w = self.cw[i] / ((qw / dtw).abs() * 4.0 * v / d + wm.h_e * self.ae[i]);
+                    if tau_w < self.stiff_wall.0 {
+                        self.stiff_wall = (tau_w, i);
+                    }
+                }
             }
             // E-P04：成分（段階 1a，1b では反応なし．$\dot\omega_k = 0$）
             for k in 0..NY {
@@ -849,8 +887,19 @@ impl Pipe {
     /// SSP-RK3 の段 `s`（0，1，2）：右辺（管端の流束を 1 回だけ求める）と更新と，段の後の原始変数．
     pub fn stage(&mut self, s: usize, dt: f64) -> Result<(), Error> {
         let (a, b, wgt) = SSP_RK3[s];
+        self.stiff_fric = (0.0, 0);
+        self.stiff_wall = (f64::INFINITY, 0);
         if let Err(e) = self.rhs() {
             return Err(self.fail(e));
+        }
+        // 源の項の硬さを見る（陽な SSP-RK3 の安定と精度の目安．超えたら値を丸めて続けずに止める）
+        let (lf, lw) = (self.stiff_fric.0 * dt, self.stiff_wall.0 / dt);
+        self.stiff_seen = (self.stiff_seen.0.max(lf), self.stiff_seen.1.min(lw));
+        if lf > 1.0 {
+            return Err(self.fail(Error::Stiff { cell: self.stiff_fric.1, time: self.t }));
+        }
+        if lw < 10.0 {
+            return Err(self.fail(Error::Stiff { cell: self.stiff_wall.1, time: self.t }));
         }
         let (a0, an, n) = (self.cfg.area[0], self.cfg.area[self.n], self.n);
         let (f0, fnn) = (self.f[0], self.f[n]);
@@ -882,6 +931,12 @@ impl Pipe {
 
     /// ステップの終わり：double-flux の戻し，反応の段，時刻．進んだ時間を返す．
     pub fn finish_step(&mut self, dt: f64) -> Result<f64, Error> {
+        self.finish_react(dt)?;
+        Ok(self.advance(dt))
+    }
+
+    /// ステップの終わりのうち，失敗しうる部分（double-flux の戻し，反応の段）．失敗したらステップの前に戻す．
+    pub fn finish_react(&mut self, dt: f64) -> Result<(), Error> {
         if self.df_on {
             // double-flux：凍結した式で求めた圧力を保ち，6 成分の式の内部エネルギーに戻す（エネルギーは厳密には保存しない）
             self.df_on = false;
@@ -907,10 +962,15 @@ impl Pipe {
                 return Err(self.fail(Error::Chemistry { cell, time: self.t }));
             }
         }
+        Ok(())
+    }
+
+    /// ステップの終わりのうち，失敗しない部分（時刻を進める）．進んだ時間を返す．
+    pub fn advance(&mut self, dt: f64) -> f64 {
         self.t += dt;
         self.steps += 1;
         self.last_dt = dt;
-        Ok(dt)
+        dt
     }
 
     /// 途中で止めた系が，このステップの前の状態に戻すときに呼ぶ．

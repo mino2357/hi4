@@ -184,7 +184,7 @@
 | S-04 | 段階 1c：管の中の CO と NO の反応速度 | 承認（2026-11-30） | R-06 R-13 R-17 | – | `spec/S-04.md`（3454） | 24368 |
 | S-05 | 段階 2a：容積と，管と容積のつなぎ | 承認（2026-11-30） | R-03 R-07 | – | `spec/S-05.md`（3187） | 12986 |
 | S-06 | 段階 2b：合流部と分岐 | 承認（2026-11-30） | R-08 | – | `spec/S-06.md`（3436） | 10544 |
-| S-07 | 段階 2c：触媒の担体，消音器，壁温 | 承認（2026-11-30） | R-09 R-10 | – | `spec/S-07.md`（3961） | 9959 |
+| S-07 | 段階 2c：触媒の担体，消音器，壁温 | 承認（2026-11-30） | R-09 R-10 | – | `spec/S-07.md`（4048） | 10046 |
 | S-08 | 段階 3a：燃焼なしの筒内（幾何，弁，可変バルブタイミング，筒内の気体） | 案 | R-11 R-12 | – | `spec/S-08.md`（3605） | 17847 |
 
 ## 7. そのほかのファイル
@@ -205,7 +205,7 @@
 | `tools/dev/model_page.js` | 4537 |
 | `tools/dev/model_selftest.js` | 3025 |
 | `tools/dev/scope.js` | 1401 |
-| `tools/dev/trace.js` | 1746 |
+| `tools/dev/trace.js` | 2311 |
 | `tools/dev/verify.js` | 2082 |
 | `docs/changes/2026-11-27-req-stage1.md` | 4785 |
 | `docs/changes/2026-11-27-scope-decisions.md` | 1568 |
@@ -233,3 +233,4 @@
 | `docs/changes/2026-11-30-impl-stage2a.md` | 2254 |
 | `docs/changes/2026-11-30-impl-stage2b.md` | 2180 |
 | `docs/changes/2026-11-30-impl-stage2c.md` | 3650 |
+| `docs/changes/2026-11-30-review-gemini-3.md` | 3733 |

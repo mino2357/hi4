@@ -66,6 +66,21 @@ pub struct Junction {
     warm: Warm,
     /// 前の段の枝の向き（入るなら真）
     dir: [bool; MAX_BRANCH],
+    /// ステップの初めの値（系が途中で止めたときに戻す．外部のレビュー 3 の P1-6-3）
+    saved: Snap,
+}
+
+/// 合流部の状態の写し（ステップの初め）．
+#[derive(Clone, Copy, Debug, Default)]
+struct Snap {
+    p: f64,
+    h: f64,
+    y: [f64; NY],
+    t: f64,
+    gamma: f64,
+    r: f64,
+    dir: [bool; MAX_BRANCH],
+    stats: JunctionStats,
 }
 
 /// ある $p_J$ での評価の結果．
@@ -87,7 +102,18 @@ const MAX_IT: u32 = 200;
 
 impl Junction {
     pub fn new(cfg: JunctionConfig, branches: Vec<Branch>) -> Self {
-        Junction { cfg, branches, p: 0.0, h: 0.0, y: [0.0; NY], t: 300.0, gamma: 1.4, r: 287.0, stats: JunctionStats::default(), warm: Warm::default(), dir: [false; MAX_BRANCH] }
+        Junction { cfg, branches, p: 0.0, h: 0.0, y: [0.0; NY], t: 300.0, gamma: 1.4, r: 287.0, stats: JunctionStats::default(), warm: Warm::default(), dir: [false; MAX_BRANCH], saved: Snap::default() }
+    }
+
+    /// ステップの初めの状態を写す．
+    pub fn save(&mut self) {
+        self.saved = Snap { p: self.p, h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, dir: self.dir, stats: self.stats };
+    }
+
+    /// ステップの初めの状態に戻す．
+    pub fn restore(&mut self) {
+        let s = self.saved;
+        (self.p, self.h, self.y, self.t, self.gamma, self.r, self.dir, self.stats) = (s.p, s.h, s.y, s.t, s.gamma, s.r, s.dir, s.stats);
     }
 
     /// 初めの値：枝の端のセルの圧力の平均と，最初の枝の端のセルの気体．
@@ -133,7 +159,7 @@ impl Junction {
             elo = ev(lo, self)?;
             k += 1;
             if k > 40 {
-                return Err(Error::Config("合流部の圧力の区間が見つからない"));
+                return Err(Error::Junction("合流部の圧力の区間が見つからない"));
             }
         }
         let mut ehi = ev(hi, self)?;
@@ -143,7 +169,7 @@ impl Junction {
             ehi = ev(hi, self)?;
             k += 1;
             if k > 40 {
-                return Err(Error::Config("合流部の圧力の区間が見つからない"));
+                return Err(Error::Junction("合流部の圧力の区間が見つからない"));
             }
         }
         // 前の段の値で区間を狭める
@@ -167,7 +193,7 @@ impl Junction {
                 break if elo.s.abs() < ehi.s.abs() { (lo, elo) } else { (hi, ehi) };
             }
             if outer >= MAX_IT {
-                return Err(Error::Config("合流部の圧力が求まらない"));
+                return Err(Error::Junction("合流部の圧力が求まらない"));
             }
             let mut p = (lo * fh - hi * fl) / (fh - fl);
             if !(p > lo && p < hi) {
@@ -277,7 +303,7 @@ impl Junction {
             for k in 0..NY {
                 ev.y[k] = y_in[k] / m_in;
             }
-            let (t, g, r) = temperature_h(gas, real, p, ev.h, &ev.y, self.t, &mut self.warm).map_err(|_| Error::Config("合流部の温度が求まらない"))?;
+            let (t, g, r) = temperature_h(gas, real, p, ev.h, &ev.y, self.t, &mut self.warm).map_err(|_| Error::Junction("合流部の温度が求まらない"))?;
             ev.t = t;
             ev.gamma = g;
             ev.r = r;
@@ -344,7 +370,7 @@ impl Junction {
             let best = loop {
                 it += 1;
                 if it > MAX_IT {
-                    return Err(Error::Config("合流部の出る枝の流量が求まらない"));
+                    return Err(Error::Junction("合流部の出る枝の流量が求まらない"));
                 }
                 let mut m = (a * gc - c * ga) / (gc - ga);
                 if !(m > a && m < c) {

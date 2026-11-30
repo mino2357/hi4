@@ -114,8 +114,11 @@ pub struct System {
     stopped: Option<SystemError>,
     /// 反応で生じた CO と NO の質量（容積の分）[kg]
     produced: [f64; 2],
-    /// 容積の壁から入った熱の積算 [J]
+    /// 容積の壁から入った熱の積算 [J]と，ステップの初めの値
     qwall: f64,
+    qwall0: f64,
+    /// 反応で生じた量のステップの初めの値
+    produced0: [f64; 2],
 }
 
 impl System {
@@ -133,6 +136,9 @@ impl System {
         let real = pipes[0].0.real.clone();
         let gas = pipes[0].0.gas;
         let reactions = pipes[0].0.reactions && real.is_some();
+        if pipes.iter().any(|(c, _)| c.double_flux) {
+            return Err(SystemError::Config("系では double-flux の管を使えない（管と容積の境でエネルギーが保存しない．Q-10 で採らない比べの選択）"));
+        }
         if pipes.iter().any(|(c, _)| c.real.is_some() != real.is_some()) {
             return Err(SystemError::Config("比熱が一定の気体か 6 成分の気体かは，系の全体で同じにする"));
         }
@@ -221,7 +227,7 @@ impl System {
             }
             j.init(&sys_pipes, &gas, &real).map_err(|_| SystemError::Config("合流部の初めの気体が求まらない"))?;
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0 };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2] };
         s.volume_states().map_err(|i| SystemError::Volume { name: s.vols[i].cfg.name.clone(), time: 0.0 })?;
         Ok(s)
     }
@@ -343,12 +349,23 @@ impl System {
     }
 
     fn abort_all(&mut self, e: SystemError) -> SystemError {
-        for p in self.pipes.iter_mut() {
+        let n = self.pipes.len();
+        self.abort_begun(e, n)
+    }
+
+    /// 止めて，ステップの前の状態に戻す．`begun` は，このステップの begin_step を済ませた管の数（それより後の管は触らない）．
+    fn abort_begun(&mut self, e: SystemError, begun: usize) -> SystemError {
+        for p in self.pipes.iter_mut().take(begun) {
             let _ = p.abort(Error::Config("系の中の別の部分で止めた"));
         }
         for v in self.vols.iter_mut() {
             v.q = v.q0;
         }
+        for j in self.juncs.iter_mut() {
+            j.restore();
+        }
+        self.qwall = self.qwall0;
+        self.produced = self.produced0;
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -360,15 +377,22 @@ impl System {
         if let Some(e) = &self.stopped {
             return Err(e.clone());
         }
+        // 容積，合流部，積算の写しを先に取る（管の begin_step が途中で失敗しても戻せるように）
+        for v in self.vols.iter_mut() {
+            v.q0 = v.q;
+        }
+        for j in self.juncs.iter_mut() {
+            j.save();
+        }
+        self.qwall0 = self.qwall;
+        self.produced0 = self.produced;
         let mut dt = dt_max;
         for i in 0..self.pipes.len() {
             match self.pipes[i].begin_step() {
                 Ok(d) => dt = dt.min(d),
-                Err(error) => return Err(self.abort_all(SystemError::Pipe { pipe: i, error })),
+                // 戻すのは，このステップを始めた管（0..i．i は自分で戻した）だけ
+                Err(error) => return Err(self.abort_begun(SystemError::Pipe { pipe: i, error }, i)),
             }
-        }
-        for v in self.vols.iter_mut() {
-            v.q0 = v.q;
         }
         for (s, &(a, b, wgt)) in crate::pipe::SSP_RK3.iter().enumerate() {
             // (a) 容積の原始の量，(b) 管端の容器の値
@@ -428,10 +452,14 @@ impl System {
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
         }
+        // 失敗しうる部分を全部の管で済ませてから，時刻を進める（途中で止めても，どの管も時刻が進んでいない）
         for i in 0..self.pipes.len() {
-            if let Err(error) = self.pipes[i].finish_step(dt) {
+            if let Err(error) = self.pipes[i].finish_react(dt) {
                 return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
             }
+        }
+        for p in self.pipes.iter_mut() {
+            p.advance(dt);
         }
         self.t += dt;
         self.steps += 1;

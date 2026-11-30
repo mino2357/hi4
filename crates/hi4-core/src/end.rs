@@ -50,6 +50,8 @@ pub enum EndFail {
     Vacuum,
     /// 反復が決めた回数で止まらなかった
     NotConverged,
+    /// 入力か残差が有限でない（NaN など．区間の端を解にして進めない．外部のレビュー 3 の P0-3-1）
+    Invalid,
 }
 
 const MAX_ITER: u32 = 50;
@@ -167,6 +169,9 @@ pub fn solve_ideal(gas: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64) -> Result<E
 /// `h_out(ρ, p)` は流出の管端の比 enthalpy（生成 enthalpy を含む），`h_in` は容器の比全 enthalpy（E-E08）．
 pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: impl Fn(f64, f64) -> f64, h_in: f64) -> Result<EndState, EndFail> {
     stub!();
+    if !(c.rho.is_finite() && c.u.is_finite() && c.p.is_finite() && e.psi.is_finite() && e.p0.is_finite() && e.t0.is_finite() && h_in.is_finite()) {
+        return Err(EndFail::Invalid);
+    }
     let ps = rest_pressure(gas, c)?;
     let mut at_edge = false;
     let (p_b, iters) = if e.psi <= 0.0 || ps == e.p0 {
@@ -176,7 +181,10 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
         let (mut lo, mut hi) = if out { (e.p0, ps) } else { (ps, e.p0) };
         let (glo, _) = residual(gas, gv, c, e, lo, out);
         let (ghi, _) = residual(gas, gv, c, e, hi, out);
-        if glo.is_nan() || ghi.is_nan() || glo * ghi > 0.0 {
+        if glo.is_nan() || ghi.is_nan() {
+            return Err(EndFail::Invalid);
+        }
+        if glo * ghi > 0.0 {
             // 区間の端で符号が変わらない（流出が音速を超える所）：端の値を解とする
             let pick = if glo.abs() < ghi.abs() { lo } else { hi };
             at_edge = true;
