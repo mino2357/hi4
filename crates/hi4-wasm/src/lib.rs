@@ -5,6 +5,7 @@ use hi4_core::{Gas, Pipe, PipeConfig, Prim, NY, Y_AIR};
 
 /// 管 1 本（セル `n` 個）を `steps` ステップ進め，進んだ時刻を返す（時間は呼び出し側が測る．最適化で計算が消されないように時刻を返す）．
 /// `mode`：0 比熱が一定の空気，1 6 成分の空気 300 K，2 既燃ガス 1150 K（排気管），3 既燃ガス 2000 K，4 新気 350 K と既燃ガス 1000 K の境目．
+/// 1〜4 に 10 を足すと，CO と NO の反応速度を入れる（段階 1c）．
 #[no_mangle]
 pub extern "C" fn hi4_bench_pipe_mode(n: u32, steps: u32, mode: u32) -> f64 {
     let mut p = bench_pipe_mode(n as usize, mode);
@@ -35,6 +36,8 @@ fn burned(g: &RealGas, phi: f64) -> [f64; NY] {
 /// 速さの測定の管：長さ 7.5 m，直径 40 mm の閉じた管，中央に圧力の山（mode 0 は段階 1a と同じ密度が一様な空気．ほかは温度が一様）．
 pub fn bench_pipe_mode(n: usize, mode: u32) -> Pipe {
     let mut cfg = PipeConfig::uniform(Gas::air(), n, 7.5, 0.04);
+    cfg.reactions = mode > 10;
+    let mode = mode % 10;
     let g = RealGas::default();
     let (t_l, t_r, y_l, y_r) = match mode {
         1 => (300.0, 300.0, Y_AIR, Y_AIR),

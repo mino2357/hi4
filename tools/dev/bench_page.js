@@ -19,8 +19,8 @@ button:disabled{opacity:.5}
 pre{background:var(--surf);border:1px solid var(--line);border-radius:8px;padding:12px;white-space:pre-wrap;font-size:.85rem;margin:0;user-select:all}
 </style>
 <main>
-<h1>hi4 段階 1b：WebAssembly の速さ</h1>
-<p class="m">管 1 本（セル 750 個，長さ 7.5 m，閉じた管，中央に圧力の山）を進め，セル 1 つ・段 1 つあたりの時間を測ります．比熱が一定の空気（1 万ステップ）と，6 成分の気体の 4 つ（空気 300 K，既燃ガス 1150 K，既燃ガス 2000 K，新気と既燃ガスの境目．各 200 ステップ）．1〜2 分かかります．画面を消さずに待ってください．</p>
+<h1>hi4 段階 1c：WebAssembly の速さ</h1>
+<p class="m">管 1 本（セル 750 個，長さ 7.5 m，閉じた管，中央に圧力の山）を進め，セル 1 つ・段 1 つあたりの時間を測ります．比熱が一定の空気（1 万ステップ）と，6 成分の気体の 4 つ（空気 300 K，既燃ガス 1150 K，既燃ガス 2000 K，新気と既燃ガスの境目．各 200 ステップ）を，反応なしと反応ありで．2〜3 分かかります．画面を消さずに待ってください．</p>
 <button id="go">測る</button>
 <pre id="out">（まだ測っていない）</pre>
 <p class="m">結果の枠を長押しして全部を選び，コピーして送ってください．</p>
@@ -32,12 +32,13 @@ const out=document.getElementById('out'),go=document.getElementById('go');
 go.addEventListener('click',async()=>{go.disabled=true;out.textContent='測っています…';await new Promise(r=>setTimeout(r,50));
  try{const {instance}=await WebAssembly.instantiate(bytes,{});const f=instance.exports.hi4_bench_pipe_mode;
   const names=['比熱が一定の空気','6 成分の空気 300 K','既燃ガス 1150 K','既燃ガス 2000 K','新気と既燃ガスの境目'];
-  const ref=['1.231656e-1','2.563348e-3','1.359203e-3','1.040445e-3','1.452999e-3'];
+  const ref={0:'1.231656e-1',1:'2.563348e-3',2:'1.359203e-3',3:'1.040445e-3',4:'1.452999e-3',11:'2.563348e-3',12:'1.359203e-3',13:'1.043186e-3',14:'1.452999e-3'};
+  const modes=[0,1,2,3,4,11,12,13,14];
   const lines=[];
-  for(let m=0;m<5;m++){const st=m===0?10000:200;f(750,20,m);
+  for(const m of modes){const st=m===0?10000:200;f(750,20,m);
    const t0=performance.now();const t=f(750,st,m);const s=(performance.now()-t0)/1000;
-   lines.push('mode='+m+'（'+names[m]+'）: steps='+st+' time='+s.toFixed(3)+'s ns_per_cell_stage='+(s*1e9/(750*st*3)).toFixed(1)+' sim_t='+t.toExponential(6)+'（Node '+ref[m]+'）');
-   out.textContent='測っています…（'+(m+1)+' / 5）\n'+lines.join('\n');await new Promise(r=>setTimeout(r,30))}
+   lines.push('mode='+m+'（'+names[m%10]+(m>10?'，反応あり':'')+'）: steps='+st+' time='+s.toFixed(3)+'s ns_per_cell_stage='+(s*1e9/(750*st*3)).toFixed(1)+' sim_t='+t.toExponential(6)+'（Node '+ref[m]+'）');
+   out.textContent='測っています…（'+lines.length+' / 9）\n'+lines.join('\n');await new Promise(r=>setTimeout(r,30))}
   out.textContent='wasm (browser) cells=750\n'+lines.join('\n')+'\nUA='+navigator.userAgent+'\ncores='+(navigator.hardwareConcurrency||'?')}
  catch(e){out.textContent='測れなかった：'+e}
  go.disabled=false});

@@ -170,6 +170,9 @@ pub struct Counts {
     pub mid: u64,
     pub high: u64,
     pub newton: u64,
+    /// 拘束しない平衡（E-R01．反応の段）を解いた回数と，その Newton の反復の回数（`newton` に含む）
+    pub eq: u64,
+    pub eq_newton: u64,
 }
 
 /// セルごとの，平衡を解く手がかり（前の段の未定乗数）．
@@ -318,6 +321,17 @@ impl RealGas {
     pub fn gibbs(&self, t: f64, rho: f64, b: &[f64; 4], fixed: &[f64; NS], warm: &mut Warm) -> Result<[f64; NS], ThermoFail> {
         stub!();
         self.gibbs_at(&AtT::new(t), t, rho, b, fixed, warm)
+    }
+
+    /// 数えた回数を書き換える（反応の段の内訳）．
+    pub(crate) fn count_eq(&self, newton_before: u64) {
+        let mut c = self.count.get();
+        c.eq += 1;
+        c.eq_newton += c.newton - newton_before;
+        self.count.set(c);
+    }
+    pub(crate) fn newton_count(&self) -> u64 {
+        self.count.get().newton
     }
 
     fn gibbs_at(&self, at: &AtT, t: f64, rho: f64, b: &[f64; 4], fixed: &[f64; NS], warm: &mut Warm) -> Result<[f64; NS], ThermoFail> {

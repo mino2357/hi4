@@ -10,6 +10,7 @@ macro_rules! stub {
     };
 }
 
+pub mod chem;
 pub mod end;
 pub mod flux;
 pub mod gas;

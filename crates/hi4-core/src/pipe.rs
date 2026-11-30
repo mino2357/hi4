@@ -35,6 +35,8 @@ pub struct PipeConfig {
     pub limiter: Limiter,
     /// 組成の境目の圧力の乱れを抑える double-flux（Q-10 で比べるための選択．既定は使わない．エネルギーを厳密には保存しない）
     pub double_flux: bool,
+    /// CO と NO の反応速度（段階 1c．S-04）．6 成分の気体のときだけ効く．既定は切る
+    pub reactions: bool,
 }
 
 /// 勾配の制限関数．
@@ -62,6 +64,7 @@ impl PipeConfig {
             right: EndConfig::closed(),
             limiter: Limiter::Mc,
             double_flux: false,
+            reactions: false,
         }
     }
 }
@@ -73,6 +76,8 @@ pub enum Error {
     NonPhysical { cell: usize, time: f64 },
     /// 管端の方程式が解けなかった（`left` は左の端か）
     End { left: bool, fail: EndFail, time: f64 },
+    /// 反応の段で，拘束しない平衡か NO の式が解けなかった（状態はステップの前に戻してある）
+    Chemistry { cell: usize, time: f64 },
     /// 設定が正しくない
     Config(&'static str),
 }
@@ -134,6 +139,10 @@ pub struct Pipe {
     rg: Vec<f64>,
     ecell: Vec<f64>,
     warm: Vec<Warm>,
+    /// 拘束しない平衡（E-R01）の手がかり（反応の段）
+    warm_eq: Vec<Warm>,
+    /// 反応で生じた CO と NO の質量の積算 [kg]（保存の検査）
+    produced: [f64; 2],
     t: f64,
     steps: u64,
     last_dt: f64,
@@ -253,6 +262,8 @@ impl Pipe {
             rg: vec![287.0; n],
             ecell: vec![0.0; n],
             warm,
+            warm_eq: vec![Warm::default(); n],
+            produced: [0.0; 2],
             q,
             t: 0.0,
             steps: 0,
@@ -292,6 +303,10 @@ impl Pipe {
         self.tstats
     }
     /// double-flux で，6 成分の式に戻したときのエネルギーの変化の積算 [J]（保存の崩れ）．
+    /// 反応で生じた CO と NO の質量の積算 [kg]．
+    pub fn produced(&self) -> [f64; 2] {
+        self.produced
+    }
     pub fn double_flux_energy(&self) -> f64 {
         self.df_energy
     }
@@ -354,6 +369,7 @@ impl Pipe {
         self.stopped = None;
         self.stats = EndStats::default();
         self.inflow = [0.0; NV];
+        self.produced = [0.0; 2];
     }
 
     /// 原始変数の写しを `out` に書く（`out` の長さは $N$）．
@@ -734,10 +750,43 @@ impl Pipe {
                 }
             }
         }
+        if self.cfg.reactions {
+            if let Err(cell) = self.react(dt) {
+                return Err(self.fail(Error::Chemistry { cell, time: self.t }));
+            }
+        }
         self.t += dt;
         self.steps += 1;
         self.last_dt = dt;
         Ok(dt)
+    }
+
+    /// 反応の段（S-04 の手順 4）：セルごとに，密度と内部エネルギーを一定にして CO と NO を進める．
+    /// 温度は流れの段の後の値（`primitives` で求めた値）に固定する．保存量のうち $\rho$，$\rho u$，$\rho E$ は変えない．
+    fn react(&mut self, dt: f64) -> Result<(), usize> {
+        let Some(rgas) = self.cfg.real.as_ref() else {
+            return Ok(());
+        };
+        let mut made = [0.0; 2];
+        for i in 0..self.n {
+            let rho = self.q[0][i];
+            let mut y = [0.0; NY];
+            for k in 0..NY {
+                y[k] = self.q[3 + k][i] / rho;
+            }
+            let (co0, no0) = (self.q[7][i], self.q[8][i]);
+            crate::chem::react(rgas, self.temp[i], rho, &mut y, dt, &mut self.warm_eq[i]).map_err(|_| i)?; // E-R05，E-P04
+            self.q[7][i] = rho * y[4];
+            self.q[8][i] = rho * y[5];
+            self.w[7][i] = y[4];
+            self.w[8][i] = y[5];
+            made[0] += (self.q[7][i] - co0) * self.vol[i];
+            made[1] += (self.q[8][i] - no0) * self.vol[i];
+        }
+        // 途中で止めたときはステップの前に戻すので，積算は全部のセルが済んでから足す
+        self.produced[0] += made[0];
+        self.produced[1] += made[1];
+        Ok(())
     }
 
     /// 時間 `t_span` だけ進める（整数回のステップ．最後の刻みは `t_span` に合わせる）．進んだ時間を返す．
