@@ -334,13 +334,12 @@ impl RealGas {
         let var: [bool; NS] = std::array::from_fn(|j| fixed[j] < 0.0 && (0..4).all(|i| ATOMS[j][i] == 0.0 || act[i]));
         let lnc = (P_STD / (rho * RU * t)).ln();
         let g: [f64; NS] = std::array::from_fn(|j| if var[j] { at.g[j] } else { 0.0 });
-        let mut lam = warm.lambda;
-        if !warm.valid {
+        let cold = || -> [f64; 4] {
             // 主な化学種から初めの値を決める
             let alg = Self::algebraic(b, if fixed[CO] >= 0.0 { fixed[CO] } else { 0.0 }, if fixed[NO] >= 0.0 { fixed[NO] } else { 0.0 });
             let tiny = 1e-6 * scale;
             let ln = |j: usize| (alg[j].max(tiny)).ln() - lnc + g[j];
-            lam = [0.0; 4];
+            let mut lam = [0.0; 4];
             lam[3] = 0.5 * ln(N2);
             let lean = alg[O2] > 0.0;
             if lean {
@@ -351,80 +350,109 @@ impl RealGas {
                 lam[2] = ln(H2O) - 2.0 * lam[1];
             }
             lam[0] = ln(CO2) - 2.0 * lam[2];
-        }
-        let mut n = *fixed;
-        for it in 0..100 {
-            let mut f = [0.0; 4];
-            let mut jac = [[0.0; 4]; 4];
-            for j in 0..NS {
-                if !var[j] {
-                    continue;
-                }
-                let mut ex = lnc - g[j];
-                for i in 0..4 {
-                    ex += ATOMS[j][i] * lam[i];
-                }
-                let nj = ex.min(700.0).exp();
-                n[j] = nj;
-                for i in 0..4 {
-                    if ATOMS[j][i] == 0.0 {
+            lam
+        };
+        // 前の段の未定乗数から始め，解けなければ（温度が大きく変わったときなど），主な化学種からの初めの値でやり直す
+        let from_warm = warm.valid;
+        for attempt in 0..2 {
+            if attempt == 1 && !from_warm {
+                break;
+            }
+            let mut lam = if attempt == 0 && from_warm { warm.lambda } else { cold() };
+            let mut n = *fixed;
+            for it in 0..100 {
+                let mut f = [0.0; 4];
+                let mut jac = [[0.0; 4]; 4];
+                for j in 0..NS {
+                    if !var[j] {
                         continue;
                     }
-                    f[i] += ATOMS[j][i] * nj;
-                    for k in 0..4 {
-                        jac[i][k] += ATOMS[j][i] * ATOMS[j][k] * nj;
+                    let mut ex = lnc - g[j];
+                    for i in 0..4 {
+                        ex += ATOMS[j][i] * lam[i];
                     }
-                }
-            }
-            for (fi, bi) in f.iter_mut().zip(bb) {
-                *fi -= bi;
-            }
-            // 有効な元素だけの連立 1 次方程式
-            let mut m = [[0.0; 5]; 4];
-            let mut k_ = [0usize; 4];
-            let mut na = 0;
-            for (i, &a) in act.iter().enumerate() {
-                if a {
-                    k_[na] = i;
-                    na += 1;
-                }
-            }
-            for r in 0..na {
-                for c in 0..na {
-                    m[r][c] = jac[k_[r]][k_[c]];
-                }
-                m[r][na] = -f[k_[r]];
-            }
-            let d = solve(&mut m, na).ok_or(ThermoFail::Equilibrium)?;
-            let dmax = d.iter().take(na).fold(0.0_f64, |a, x| a.max(x.abs()));
-            let w = if dmax > 2.0 { 2.0 / dmax } else { 1.0 };
-            for r in 0..na {
-                lam[k_[r]] += w * d[r];
-            }
-            // 止める条件：Newton の一歩が 1e-8 以下．このとき，一歩を n に 1 次で乗せた値
-            // $n_j (1 + \sum_i a_{ij}\delta_i)$ の誤差は一歩の 2 乗の大きさ（1e-16 以下）で，もう一度指数を計算した値と丸めの大きさで同じ
-            if dmax <= 1e-8 {
-                let mut c = self.count.get();
-                c.newton += it as u64 + 1;
-                self.count.set(c);
-                let mut dl = [0.0; 4];
-                for r in 0..na {
-                    dl[k_[r]] = d[r];
-                }
-                for j in 0..NS {
-                    if var[j] {
-                        let mut x = 0.0;
-                        for i in 0..4 {
-                            x += ATOMS[j][i] * dl[i];
+                    let nj = ex.min(700.0).exp();
+                    n[j] = nj;
+                    for i in 0..4 {
+                        if ATOMS[j][i] == 0.0 {
+                            continue;
                         }
-                        n[j] *= 1.0 + x;
-                    } else if fixed[j] < 0.0 {
-                        n[j] = 0.0;
+                        f[i] += ATOMS[j][i] * nj;
+                        for k in 0..4 {
+                            jac[i][k] += ATOMS[j][i] * ATOMS[j][k] * nj;
+                        }
                     }
                 }
-                warm.lambda = lam;
-                warm.valid = true;
-                return Ok(n);
+                // 元素の釣り合いの残差が丸めの大きさ（64 u × 項の和）なら止める．量論に近い低温では，
+                // 酸化側と還元側の微量の種（O2 と CO，H2）の分け方の方向の Jacobian が極端に小さく，Newton の一歩が丸めで振動して止まらないため
+                let mut res_ok = true;
+                for i in 0..4 {
+                    let s = f[i] + bb[i];
+                    f[i] -= bb[i];
+                    if act[i] && f[i].abs() > 64.0 * f64::EPSILON * s {
+                        res_ok = false;
+                    }
+                }
+                if res_ok {
+                    let mut c = self.count.get();
+                    c.newton += it as u64 + 1;
+                    self.count.set(c);
+                    for j in 0..NS {
+                        if !var[j] && fixed[j] < 0.0 {
+                            n[j] = 0.0;
+                        }
+                    }
+                    warm.lambda = lam;
+                    warm.valid = true;
+                    return Ok(n);
+                }
+                // 有効な元素だけの連立 1 次方程式
+                let mut m = [[0.0; 5]; 4];
+                let mut k_ = [0usize; 4];
+                let mut na = 0;
+                for (i, &a) in act.iter().enumerate() {
+                    if a {
+                        k_[na] = i;
+                        na += 1;
+                    }
+                }
+                for r in 0..na {
+                    for c in 0..na {
+                        m[r][c] = jac[k_[r]][k_[c]];
+                    }
+                    m[r][na] = -f[k_[r]];
+                }
+                let Some(d) = solve(&mut m, na) else { break };
+                let dmax = d.iter().take(na).fold(0.0_f64, |a, x| a.max(x.abs()));
+                let w = if dmax > 2.0 { 2.0 / dmax } else { 1.0 };
+                for r in 0..na {
+                    lam[k_[r]] += w * d[r];
+                }
+                // 止める条件：Newton の一歩が 1e-8 以下．このとき，一歩を n に 1 次で乗せた値
+                // $n_j (1 + \sum_i a_{ij}\delta_i)$ の誤差は一歩の 2 乗の大きさ（1e-16 以下）で，もう一度指数を計算した値と丸めの大きさで同じ
+                if dmax <= 1e-8 {
+                    let mut c = self.count.get();
+                    c.newton += it as u64 + 1;
+                    self.count.set(c);
+                    let mut dl = [0.0; 4];
+                    for r in 0..na {
+                        dl[k_[r]] = d[r];
+                    }
+                    for j in 0..NS {
+                        if var[j] {
+                            let mut x = 0.0;
+                            for i in 0..4 {
+                                x += ATOMS[j][i] * dl[i];
+                            }
+                            n[j] *= 1.0 + x;
+                        } else if fixed[j] < 0.0 {
+                            n[j] = 0.0;
+                        }
+                    }
+                    warm.lambda = lam;
+                    warm.valid = true;
+                    return Ok(n);
+                }
             }
         }
         warm.valid = false;
