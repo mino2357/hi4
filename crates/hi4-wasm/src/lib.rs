@@ -72,3 +72,50 @@ pub fn bench_pipe_mode(n: usize, mode: u32) -> Pipe {
         .collect();
     Pipe::new(cfg, &init).expect("測定の管の設定")
 }
+
+/// 段階 2a の測定の系：管 4 本（各 `n` セル，長さ 2 m）と容積 2 つ（各 1 L）．既燃ガス 1150 K，管 0 の中央に圧力の山．
+/// 管 0：閉端 → 容積 0，管 1：容積 0 → 容積 1，管 2：容積 0 → 容積 1，管 3：容積 1 → 閉端．
+pub fn bench_system(n: usize, reactions: bool) -> hi4_core::System {
+    use hi4_core::{EndConfig, Link, VolumeConfig, VolumeInit};
+    let g = RealGas::default();
+    let y = burned(&g, 1.0);
+    let t = 1150.0;
+    let mut w = Warm::default();
+    let rho_of = |p: f64, w: &mut Warm| -> f64 {
+        let mut r = p / (288.0 * t);
+        for _ in 0..30 {
+            r = p / (g.props(t, r, &y, w).map(|q| q.r).unwrap_or(288.0) * t);
+        }
+        r
+    };
+    let mut pipes = vec![];
+    for k in 0..4 {
+        let mut cfg = PipeConfig::uniform(Gas::air(), n, 2.0, 0.04);
+        cfg.real = Some(g.clone());
+        cfg.reactions = reactions;
+        let init: Vec<Prim> = (0..n)
+            .map(|i| {
+                let x = (i as f64 + 0.5) / n as f64 - 0.5;
+                let p = if k == 0 { 101_325.0 * (1.0 + 0.5 * (-x * x / 0.005).exp()) } else { 101_325.0 };
+                Prim { rho: rho_of(p, &mut w), u: 0.0, p, y }
+            })
+            .collect();
+        pipes.push((cfg, init));
+    }
+    let v = |name: &str| (VolumeConfig { name: name.to_string(), volume: 1e-3, wall: None }, VolumeInit { p: 101_325.0, t, y });
+    let c = EndConfig::closed();
+    let l = |i: usize| Link::Volume { index: i, psi: 1.0 };
+    hi4_core::System::new(pipes, vec![v("容積 0"), v("容積 1")], vec![[Link::Fixed(c), l(0)], [l(0), l(1)], [l(0), l(1)], [l(1), Link::Fixed(c)]]).expect("測定の系の設定")
+}
+
+/// 段階 2a の測定：系を `steps` ステップ進め，進んだ時刻を返す（誤りは −1）．
+#[no_mangle]
+pub extern "C" fn hi4_bench_system(n: u32, steps: u32, reactions: u32) -> f64 {
+    let mut s = bench_system(n as usize, reactions != 0);
+    for _ in 0..steps {
+        if s.step_once(f64::INFINITY).is_err() {
+            return -1.0;
+        }
+    }
+    s.time()
+}

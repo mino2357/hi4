@@ -38,4 +38,17 @@ fn main() {
         let ns = s * 1e9 / (n as f64 * st as f64 * 3.0);
         println!("native mode={m}（{name}）: cells={n} steps={st} time={s:.3}s sim_t={t:.6e}s ns_per_cell_stage={ns:.1}");
     }
+    // 段階 2a：管 4 本（各 200 セル）と容積 2 つ（S-05 の測ること 1）
+    if a.get(3).is_none() {
+        for r in [false, true] {
+            let n2 = 200;
+            let st = steps / 5;
+            let _ = hi4_wasm::hi4_bench_system(n2 as u32, 20, r as u32);
+            let t0 = Instant::now();
+            let t = hi4_wasm::hi4_bench_system(n2 as u32, st, r as u32);
+            let s = t0.elapsed().as_secs_f64();
+            let ns = s * 1e9 / (4.0 * n2 as f64 * st as f64 * 3.0);
+            println!("native 系（管 4 本 × {n2} セル，容積 2 つ，既燃ガス 1150 K，反応 {r}）: steps={st} time={s:.3}s sim_t={t:.6e}s ns_per_pipe_cell_stage={ns:.1}");
+        }
+    }
 }

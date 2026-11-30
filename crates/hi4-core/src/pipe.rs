@@ -686,19 +686,27 @@ impl Pipe {
     /// 1 ステップ進める（3 段 3 次の SSP Runge–Kutta）．`dt_max` より長くは進めない．進んだ時間を返す．
     pub fn step_once(&mut self, dt_max: f64) -> Result<f64, Error> {
         stub!();
+        let dt = self.begin_step()?.min(dt_max);
+        for s in 0..3 {
+            self.stage(s, dt)?;
+        }
+        self.finish_step(dt)
+    }
+
+    /// ステップの初め：状態を写し，原始変数を求め，CFL の刻み（E-P12）を返す（系が段ごとに進めるための窓口．S-05）．
+    pub fn begin_step(&mut self) -> Result<f64, Error> {
         if let Some(e) = self.stopped {
             return Err(e);
         }
         for v in 0..NV {
             self.q0[v].copy_from_slice(&self.q[v]);
         }
+        self.inflow0 = self.inflow;
         if let Err(cell) = self.primitives() {
             return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
         }
-        let dt = self.dt().min(dt_max);
-        self.inflow0 = self.inflow;
-        let df = self.cfg.double_flux && self.cfg.real.is_some();
-        if df {
+        let dt = self.dt();
+        if self.cfg.double_flux && self.cfg.real.is_some() {
             for i in 0..self.n {
                 let (rho, p) = (self.w[0][i], self.w[2][i]);
                 self.gstar[i] = self.gam[i];
@@ -706,31 +714,40 @@ impl Pipe {
             }
             self.df_on = true;
         }
-        let coef = [(0.0, 1.0, 1.0 / 6.0), (0.75, 0.25, 1.0 / 6.0), (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)];
-        for &(a, b, wgt) in &coef {
-            if let Err(e) = self.rhs() {
-                return Err(self.fail(e));
-            }
-            let (a0, an, n) = (self.cfg.area[0], self.cfg.area[self.n], self.n);
-            let (f0, fnn) = (self.f[0], self.f[n]);
-            self.inflow[0] += wgt * dt * (a0 * f0.m - an * fnn.m);
-            self.inflow[2] += wgt * dt * (a0 * f0.e - an * fnn.e + self.qwall);
-            for k in 0..NY {
-                self.inflow[3 + k] += wgt * dt * (a0 * f0.y[k] - an * fnn.y[k]);
-            }
-            for v in 0..NV {
-                let (q, q0, k) = (&mut self.q[v], &self.q0[v], &self.k[v]);
-                for i in 0..q.len() {
-                    q[i] = a * q0[i] + b * (q[i] + dt * k[i]);
-                }
-            }
-            // 段の後の状態の原始変数（次の段の右辺にも使う）．求まらなければ止める
-            if let Err(cell) = self.primitives() {
-                self.df_on = false;
-                return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
+        Ok(dt)
+    }
+
+    /// SSP-RK3 の段 `s`（0，1，2）：右辺（管端の流束を 1 回だけ求める）と更新と，段の後の原始変数．
+    pub fn stage(&mut self, s: usize, dt: f64) -> Result<(), Error> {
+        const COEF: [(f64, f64, f64); 3] = [(0.0, 1.0, 1.0 / 6.0), (0.75, 0.25, 1.0 / 6.0), (1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)];
+        let (a, b, wgt) = COEF[s];
+        if let Err(e) = self.rhs() {
+            return Err(self.fail(e));
+        }
+        let (a0, an, n) = (self.cfg.area[0], self.cfg.area[self.n], self.n);
+        let (f0, fnn) = (self.f[0], self.f[n]);
+        self.inflow[0] += wgt * dt * (a0 * f0.m - an * fnn.m);
+        self.inflow[2] += wgt * dt * (a0 * f0.e - an * fnn.e + self.qwall);
+        for k in 0..NY {
+            self.inflow[3 + k] += wgt * dt * (a0 * f0.y[k] - an * fnn.y[k]);
+        }
+        for v in 0..NV {
+            let (q, q0, k) = (&mut self.q[v], &self.q0[v], &self.k[v]);
+            for i in 0..q.len() {
+                q[i] = a * q0[i] + b * (q[i] + dt * k[i]);
             }
         }
-        if df {
+        // 段の後の状態の原始変数（次の段の右辺にも使う）．求まらなければ止める
+        if let Err(cell) = self.primitives() {
+            self.df_on = false;
+            return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
+        }
+        Ok(())
+    }
+
+    /// ステップの終わり：double-flux の戻し，反応の段，時刻．進んだ時間を返す．
+    pub fn finish_step(&mut self, dt: f64) -> Result<f64, Error> {
+        if self.df_on {
             // double-flux：凍結した式で求めた圧力を保ち，6 成分の式の内部エネルギーに戻す（エネルギーは厳密には保存しない）
             self.df_on = false;
             if let Some(rgas) = self.cfg.real.clone() {
@@ -759,6 +776,33 @@ impl Pipe {
         self.steps += 1;
         self.last_dt = dt;
         Ok(dt)
+    }
+
+    /// 途中で止めた系が，このステップの前の状態に戻すときに呼ぶ．
+    pub fn abort(&mut self, e: Error) -> Error {
+        self.fail(e)
+    }
+
+    /// 最後に求めた管端の面の流束（管の正の向き．単位面積あたり）と，その面の断面積．
+    pub fn end_flux_value(&self, left: bool) -> (Flux, f64) {
+        if left { (self.f[0], self.cfg.area[0]) } else { (self.f[self.n], self.cfg.area[self.n]) }
+    }
+
+    /// 管端の容器の値を，容積の状態にする（S-05 の手順 3）．`gamma`，`r` は容積の凍結した比熱比と気体定数，`h` はよどみの比全 enthalpy（E-V11）．
+    pub fn set_end_vessel(&mut self, left: bool, e: EndConfig, gamma: f64, r: f64, h: f64) {
+        let gas = Gas { gamma, r, mu: self.cfg.gas.mu, pr: self.cfg.gas.pr };
+        if left {
+            self.cfg.left = e;
+            self.vessel[0] = Vessel { gas, h };
+        } else {
+            self.cfg.right = e;
+            self.vessel[1] = Vessel { gas, h };
+        }
+    }
+
+    /// 端のセルの体積（K-52 の下限）．
+    pub fn end_cell_volume(&self, left: bool) -> f64 {
+        if left { self.vol[0] } else { self.vol[self.n - 1] }
     }
 
     /// 反応の段（S-04 の手順 4）：セルごとに，密度と内部エネルギーを一定にして CO と NO を進める．

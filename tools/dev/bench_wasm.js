@@ -10,4 +10,7 @@ const names=['比熱が一定の空気','6 成分の空気 300 K','既燃ガス 
 WebAssembly.instantiate(fs.readFileSync(file),{}).then(({instance})=>{const f=instance.exports.hi4_bench_pipe_mode;
  for(const m of modes){const st=m===0?steps:Math.floor(steps/5);f(n,20,m);
   const t0=process.hrtime.bigint(),t=f(n,st,m),s=Number(process.hrtime.bigint()-t0)/1e9;
-  console.log('wasm (node '+process.version+') mode='+m+'（'+names[m%10]+(m>10?'，反応あり':'')+'）: cells='+n+' steps='+st+' time='+s.toFixed(3)+'s sim_t='+t.toExponential(6)+'s ns_per_cell_stage='+(s*1e9/(n*st*3)).toFixed(1))}});
+  console.log('wasm (node '+process.version+') mode='+m+'（'+names[m%10]+(m>10?'，反応あり':'')+'）: cells='+n+' steps='+st+' time='+s.toFixed(3)+'s sim_t='+t.toExponential(6)+'s ns_per_cell_stage='+(s*1e9/(n*st*3)).toFixed(1))}
+ if(process.argv[4]===undefined){const g=instance.exports.hi4_bench_system;for(const r of [0,1]){const st=Math.floor(steps/5);g(200,20,r);
+  const t0=process.hrtime.bigint(),t=g(200,st,r),s=Number(process.hrtime.bigint()-t0)/1e9;
+  console.log('wasm (node '+process.version+') 系（管 4 本 × 200 セル，容積 2 つ，既燃ガス 1150 K，反応 '+(r?'あり':'なし')+'）: steps='+st+' time='+s.toFixed(3)+'s sim_t='+t.toExponential(6)+'s ns_per_pipe_cell_stage='+(s*1e9/(800*st*3)).toFixed(1))}}});

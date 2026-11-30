@@ -15,6 +15,7 @@ pub mod end;
 pub mod flux;
 pub mod gas;
 pub mod pipe;
+pub mod system;
 pub mod thermo;
 pub mod wall;
 
@@ -29,5 +30,6 @@ pub use end::EndConfig;
 pub use flux::Prim;
 pub use gas::Gas;
 pub use pipe::{Error, Limiter, Pipe, PipeConfig};
+pub use system::{Link, System, SystemError, VolumeConfig, VolumeInit, VolumeWall};
 pub use thermo::RealGas;
 pub use wall::{Friction, Heat};
