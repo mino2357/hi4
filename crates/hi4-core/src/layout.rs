@@ -52,6 +52,8 @@ pub struct Inline4 {
     pub reactions: bool,
     /// 大気の端を閉じる（保存の検査）
     pub closed_ends: bool,
+    /// 吸気の入口（大気につながる吸気管の端）の開口の比 ψ（この段階の負荷．S-15 の手順 1．既定 1）
+    pub intake_psi: f64,
 }
 
 impl Inline4 {
@@ -77,6 +79,7 @@ impl Inline4 {
             real,
             reactions: false,
             closed_ends: false,
+            intake_psi: 1.0,
         }
     }
 
@@ -129,7 +132,8 @@ impl Inline4 {
         pipes.push(mk(&self.exhaust_pipe, &Y_AIR));
         let atm = |y: [f64; NY]| if self.closed_ends { EndConfig::closed() } else { EndConfig { psi: 1.0, p0: p, t0: t, y0: y } };
         let surge = Link::Volume { index: 0, psi: 1.0 };
-        let mut links = vec![[Link::Fixed(atm(self.y_intake)), surge]];
+        let inlet = if self.closed_ends { EndConfig::closed() } else { EndConfig { psi: self.intake_psi, p0: p, t0: t, y0: self.y_intake } };
+        let mut links = vec![[Link::Fixed(inlet), surge]];
         for k in 0..4 {
             links.push([surge, Link::Cylinder { index: k, intake: true }]);
         }

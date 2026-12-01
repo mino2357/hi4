@@ -90,6 +90,8 @@ pub enum Dyno {
     Speed { rpm: f64, kp: f64, ki: f64 },
     /// トルクを与える [N·m]
     Torque(f64),
+    /// 回転数を一定に保つ（E-D02．S-15 の手順 2．ガス圧のトルクと摩擦は積んで，軸の仕事を E-A17 で出す）
+    Fixed,
 }
 
 impl Dyno {
@@ -225,9 +227,9 @@ pub struct System {
     rot0: [f64; 3],
     rot_k: [f64; 3],
     rot_saved: [f64; 3],
-    /// 回転の積算（作ってから．段の重みで）：∫ω dt，∫T_g ω dt，∫T_f ω dt，∫T_L ω dt と，ステップの初めの値
-    rot_acc: [f64; 4],
-    rot_acc0: [f64; 4],
+    /// 回転の積算（作ってから．段の重みで）：∫ω dt，∫T_g ω dt，∫T_f ω dt，∫T_L ω dt，軸の仕事（E-A17）と，ステップの初めの値
+    rot_acc: [f64; 5],
+    rot_acc0: [f64; 5],
 }
 
 impl System {
@@ -400,7 +402,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 4], rot_acc0: [0.0; 4] };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5] };
         if let Some(en) = s.engine {
             s.rot = [en.theta0, en.omega(), 0.0];
         }
@@ -489,8 +491,8 @@ impl System {
     pub fn omega(&self) -> f64 {
         if self.engine.is_some() { self.rot[1] } else { 0.0 }
     }
-    /// 回転の積算（作ってから．段の重みで）：∫ω dt [rad]，∫T_g ω dt，∫T_f ω dt，∫T_L ω dt [J]（S-14 の手順 9）．
-    pub fn rotation_totals(&self) -> [f64; 4] {
+    /// 回転の積算（作ってから．段の重みで）：∫ω dt [rad]，∫T_g ω dt，∫T_f ω dt，∫T_L ω dt，軸の仕事（E-A17）[J]（S-14 の手順 9，S-15）．
+    pub fn rotation_totals(&self) -> [f64; 5] {
         self.rot_acc
     }
     /// 回転の運動エネルギー $\tfrac12 I\omega^2 + \sum_n \tfrac12 m_{rec}(x'_n\omega)^2$ [J]（回転数が自由なとき．S-14 のテスト 6）．
@@ -684,6 +686,12 @@ impl System {
         self.rot_saved = self.rot;
         self.rot_acc0 = self.rot_acc;
         let mut dt = dt_max;
+        // 気化（E-I03）は時定数 τ_ev の減衰なので，刻みを τ_ev 以下にする（RK3 の安定の範囲．小さい τ_ev を設定しても振動しない）
+        for c in &self.cyls {
+            if let Some(inj) = c.cfg.injection {
+                dt = dt.min(inj.tau_ev);
+            }
+        }
         if let Some(en) = self.engine.as_mut() {
             // 回転数が自由なら，カムの位相の表に使う回転数は今の回転数
             if en.dynamics.is_some() {
@@ -832,7 +840,7 @@ impl System {
                 }
             }
             // 回転の状態量も同じ係数で（S-14 の手順 1．E-D01〜E-D03，E-D08）．回転数が一定なら ω と I_T は変えない（丸めで ω が動かないように）
-            let n_rot = if self.engine.is_some_and(|e| e.dynamics.is_some()) { 3 } else { 1 };
+            let n_rot = if self.engine.is_some_and(|e| e.dynamics.is_some_and(|d| !matches!(d.dyno, Dyno::Fixed))) { 3 } else { 1 };
             for j in 0..n_rot {
                 self.rot[j] = a * self.rot0[j] + b * (self.rot[j] + dt * self.rot_k[j]);
             }
@@ -925,9 +933,13 @@ impl System {
                 (kp * err + self.rot[2], ki * err) // E-D07，E-D08
             }
             Dyno::Torque(t) => (t, 0.0),
+            Dyno::Fixed => (tg + t_in - tf, 0.0), // 回転数を保つのに要るトルク（dω/dt = 0）
         };
-        self.rot_k[1] = (tg + t_in - tf - tl) / i_eff; // E-D03
+        let dw = if matches!(d.dyno, Dyno::Fixed) { 0.0 } else { (tg + t_in - tf - tl) / i_eff }; // E-D03
+        self.rot_k[1] = dw;
         self.rot_k[2] = di;
+        // E-A17：軸の仕事 ∮(T_g + T_in − T_f − I_eff dω/dt) dθ（回転が自由なら ∮T_L dθ に等しい）
+        self.rot_acc[4] += wgt * dt * (tg + t_in - tf - i_eff * dw) * w;
         self.rot_acc[1] += wgt * dt * tg * w;
         self.rot_acc[2] += wgt * dt * tf * w;
         self.rot_acc[3] += wgt * dt * tl * w;
@@ -998,6 +1010,7 @@ impl System {
                     w_gas_torque: rot_acc[1] - a.rot_start[1],
                     w_friction: rot_acc[2] - a.rot_start[2],
                     w_dyno: rot_acc[3] - a.rot_start[3],
+                    w_brake: rot_acc[4] - a.rot_start[4],
                 };
                 let mut rec = rec;
                 if let Some(cb) = c.cfg.combustion {
@@ -1025,6 +1038,7 @@ impl System {
                 // 次のサイクルの初め：吸気弁が閉じた時点の量（点火の失火の判定と層流燃焼速度にも使う）
                 c.acc = crate::cylinder::Acc::start(u, a.cycle + 1, c.q[MU] + c.q[MB], (c.q[YU + 2] + c.q[YU + 3]) / mu); // E-Z13
                 c.acc.rot_start = rot_acc;
+                c.m_a_last = c.q[YU]; // 噴射量の指令に使う（S-15 の手順 3）
                 c.acc.t_start = t_now;
                 c.wref = (c.st.p, c.st.v, c.st.t_u); // Woschni の基準（E-Y01）
             }

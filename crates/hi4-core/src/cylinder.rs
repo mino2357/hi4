@@ -38,11 +38,13 @@ pub struct Injection {
     pub tau_ev: f64,
     pub t_l: f64,
     pub h_fg: f64,
+    /// 目標の当量比（S-15 の手順 3．E-N03，E-N04）．`Some` なら，噴射の始まりの時点で，最も新しい吸気弁の閉じの筒内の未燃の空気から噴射量を決める（`m_inj` は使わない）
+    pub phi_target: Option<f64>,
 }
 
 impl Default for Injection {
     fn default() -> Self {
-        Injection { theta_inj: 440f64.to_radians(), dtheta_inj: 40f64.to_radians(), m_inj: 0.0, tau_ev: 1.5e-3, t_l: 300.0, h_fg: 350.0e3 }
+        Injection { theta_inj: 440f64.to_radians(), dtheta_inj: 40f64.to_radians(), m_inj: 0.0, tau_ev: 1.5e-3, t_l: 300.0, h_fg: 350.0e3, phi_target: None }
     }
 }
 
@@ -403,6 +405,8 @@ pub struct CycleRecord {
     pub w_gas_torque: f64,
     pub w_friction: f64,
     pub w_dyno: f64,
+    /// 軸の仕事（E-A17．S-15 の手順 5）[J]
+    pub w_brake: f64,
 }
 
 /// サイクルの系列の分類（S-10 の手順 2．K-79）．
@@ -472,7 +476,7 @@ pub(crate) struct Acc {
     pub rho_tank_t: f64,
     pub t_rec: f64,
     /// 記録の初めの回転の積算と時刻
-    pub rot_start: [f64; 4],
+    pub rot_start: [f64; 5],
     pub t_start: f64,
 }
 
@@ -518,6 +522,10 @@ pub struct Cylinder {
     h_fl: f64,
     pub(crate) inj_sum: f64,
     pub(crate) inj_sum0: f64,
+    /// 噴射量の指令 [kg]（S-15 の手順 3），最も新しい吸気弁の閉じの筒内の未燃の空気 [kg]（初めは筒内の初めの状態の値），量論空燃比
+    pub(crate) m_cmd: f64,
+    pub(crate) m_a_last: f64,
+    afst: f64,
 }
 
 /// 比熱が一定の気体の比エントロピー（定数を除く）．
@@ -530,7 +538,7 @@ impl Cylinder {
     pub fn new(cfg: CylinderConfig, init: &CylinderInit, th_n: f64, gas: &Gas, real: &Option<RealGas>) -> Result<Self, ThermoFail> {
         stub!();
         let v = cfg.geom.volume(th_n);
-        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0 };
+        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0, m_cmd: 0.0, m_a_last: 0.0, afst: f64::NAN };
         // 圧力と温度からの密度，比内部エネルギー，比エントロピー
         let state = |t: f64, y: &[f64; NY], w: &mut Warm| -> Result<(f64, f64, f64), ThermoFail> {
             match real {
@@ -580,7 +588,11 @@ impl Cylinder {
         c.acc = Acc::start(c.q[UU], 0, 0.0, 0.0);
         if let (Some(inj), Some(rg)) = (c.cfg.injection, real.as_ref()) {
             c.h_fl = rg.fuel_enthalpy(inj.t_l) - inj.h_fg; // S-11 の手順 1 の 7
+            c.afst = rg.af_st();
+            c.m_cmd = inj.m_inj;
         }
+        // 最初の吸気弁の閉じより前の噴射は，筒内の初めの状態の空気から（S-15 の手順 3．0 サイクル目も有限）
+        c.m_a_last = c.q[YU];
         if let Some(cb) = c.cfg.combustion {
             // 次の点火：圧縮上死点（θ_n = 4πk）からの角度
             let k = ((th_n - cb.ignition) / CYCLE).floor() + 1.0;
@@ -967,7 +979,7 @@ impl Cylinder {
         }
         if let Some(inj) = self.cfg.injection {
             let rg = real.as_ref().ok_or(ThermoFail::OutOfRange)?;
-            let r_inj = injection_rate(&inj, self.inj_on, omega);
+            let r_inj = injection_rate(&Injection { m_inj: self.m_cmd, ..inj }, self.inj_on, omega);
             let ev = self.q[FL].max(0.0) / inj.tau_ev; // E-I03
             self.k[FL] += r_inj - ev; // E-I01
             self.acc.m_inj += wgt * dt * r_inj;
@@ -1109,6 +1121,11 @@ impl Cylinder {
         let on = pos < inj.dtheta_inj - tol || pos > CYCLE - tol;
         if on && !self.inj_on {
             self.acc.inj_s = th;
+            // E-N03，E-N04：噴射量の指令（補正 0，ばらつき 1．S-15 の手順 3）
+            self.m_cmd = match inj.phi_target {
+                Some(phi) if self.afst.is_finite() && self.afst > 0.0 => phi * self.m_a_last.max(0.0) / self.afst, // E-N03
+                _ => inj.m_inj,
+            }; // E-N04（g_n = 1，c_com = c_n = 0）
         }
         if !on && self.inj_on {
             self.acc.inj_e = th;
