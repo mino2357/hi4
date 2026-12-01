@@ -265,3 +265,35 @@ fn measure_cycle_series() {
     });
 }
 
+
+/// K-35（S-02 の手順 4，5）：段階 3c で止まった管端の入力（排気弁がほぼ閉じた所．開口の比 2e-6）をそのまま解くと，解が求まる．
+/// 直す前（50 回で，区間が縮まない Newton の一歩を続けた）は NotConverged．
+#[test]
+fn k35_e_e02_e_e07_nearly_closed_valve() {
+    use hi4_core::end::EndConfig as E;
+    use hi4_core::flux::Prim as P;
+    use hi4_core::gas::Gas;
+    let c = P { rho: 0.34779953410537945, u: -0.13631045822417365, p: 117086.37912184384, y: [0.006343344784777901, 0.0004373824157799336, 0.9291528928836537, 0.0640663799157809, 0.00022076837306721404, 0.002808892978222056] };
+    let e = E { psi: 1.9869628753008702e-6, p0: 77128.59645352246, t0: 823.6603890959238, y0: [0.23133798499689254, 0.015951074736220233, 0.7041582526715336, 0.048552687595340475, 0.00016743239413415697, 0.002128718735693014] };
+    let gas = Gas { gamma: 1.2818436601671388, r: 287.58405234191497, mu: 1.8e-5, pr: 0.71 };
+    let gv = Gas { gamma: 1.300071108012044, r: 284.4092273171629, mu: 1.8e-5, pr: 0.71 };
+    let h_out = |rho: f64, p: f64| gas.gamma / (gas.gamma - 1.0) * p / rho;
+    let r = hi4_core::end::solve(&gas, &gv, &c, &e, 117167.7209125556, h_out, gv.cp() * e.t0);
+    let st = r.unwrap_or_else(|f| panic!("K-35：解が求まらない：{f:?}"));
+    println!("K-35 ほぼ閉じた弁：p_b {:.6} Pa，反復 {} 回，流束 {:.4e}", st.p_b, st.iters, st.flux.m);
+}
+
+/// K-35：燃焼のある 1 気筒と管（全開，3000 rpm，φ 1）を 20 サイクル回しても，管端の方程式が求まらずに止まることが無い．
+/// 直す前は 18 サイクル目（0.731 s）に排気弁の管端で止まった．
+#[test]
+fn k35_e_e02_e_e07_long_firing_run() {
+    let mut s = firing_system(Combustion::default(), P_ATM, 1.0);
+    let omega = 3000.0 * PI / 30.0;
+    for k in 0..20 {
+        if let Err(e) = s.step(4.0 * PI / omega) {
+            panic!("K-35：{k} サイクル目に止まった：{e:?}");
+        }
+    }
+    let r = s.cylinder(0).last_cycle().unwrap();
+    println!("K-35 20 サイクル：IMEP {:.5} MPa，分類 {:?}", r.imep / 1e6, s.cylinder(0).cycle_class(8, EPS_CYC));
+}

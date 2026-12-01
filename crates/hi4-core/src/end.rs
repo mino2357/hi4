@@ -54,7 +54,8 @@ pub enum EndFail {
     Invalid,
 }
 
-const MAX_ITER: u32 = 50;
+/// 反復の上限（S-02 の手順 5．区間を 1e-13 まで縮める約 44 回の半減を，最悪の Newton 3 回と二分法 1 回の繰り返しでも終えられる回数）
+const MAX_ITER: u32 = 200;
 const U_ROUND: f64 = f64::EPSILON * 0.5;
 
 /// E-O01：臨界の圧力比．
@@ -212,6 +213,8 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
             let mut p = if prev_pb > lo && prev_pb < hi { prev_pb } else { 0.5 * (lo + hi) };
             let mut it = 0;
             let mut g_prev = f64::INFINITY;
+            // 続けた Newton の一歩の数と，基準の区間の幅（S-02 の手順 4．Newton の一歩を 3 回続けても区間の幅が基準の半分にならなければ二分法）
+            let (mut n_newton, mut w_ref) = (0, hi - lo);
             loop {
                 it += 1;
                 let (gr, scale) = residual(gas, gv, c, e, p, out);
@@ -231,7 +234,25 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
                 let h = 1e-7 * p;
                 let d = (residual(gas, gv, c, e, p + h, out).0 - residual(gas, gv, c, e, p - h, out).0) / (2.0 * h);
                 let pn = p - gr / d;
-                p = if pn > lo && pn < hi && d.is_finite() && gr.abs() < 0.5 * g_prev { pn } else { 0.5 * (lo + hi) };
+                let mut newton = pn > lo && pn < hi && d.is_finite() && gr.abs() < 0.5 * g_prev;
+                if newton {
+                    n_newton += 1;
+                    if n_newton > 3 {
+                        if hi - lo > 0.5 * w_ref {
+                            newton = false;
+                        } else {
+                            w_ref = hi - lo;
+                            n_newton = 1;
+                        }
+                    }
+                }
+                if newton {
+                    p = pn;
+                } else {
+                    w_ref = 0.5 * (hi - lo);
+                    n_newton = 0;
+                    p = 0.5 * (lo + hi);
+                }
                 g_prev = gr.abs();
             }
         }
