@@ -78,6 +78,8 @@ pub struct Inline4 {
     pub exhaust_limit: Option<crate::system::ExhaustLimit>,
     /// 外部 EGR（S-17）．`None` なら経路を置かない
     pub egr: Option<Egr>,
+    /// A/F センサ（S-18）：排気管（管 9）の合流部の出口からの距離 [m] と設定．`None` なら置かない
+    pub sensor: Option<(f64, crate::sensor::AfSensor)>,
 }
 
 impl Inline4 {
@@ -106,6 +108,7 @@ impl Inline4 {
             intake_psi: 1.0,
             exhaust_limit: None,
             egr: None,
+            sensor: None,
         }
     }
 
@@ -211,6 +214,15 @@ impl Inline4 {
                 (c, CylinderInit { p: p * r.powf(1.35), t: t * r.powf(0.35), y: self.y_intake, burned: None })
             })
             .collect();
+        let mut sensors = vec![];
+        if let Some((dist, cfg)) = self.sensor {
+            let (c, init) = &pipes[9];
+            let dx = c.dx[0];
+            if !(dist >= 0.0 && dist < dx * init.len() as f64) {
+                return Err(SystemError::Config("A/F センサの位置は排気管（管 9）の中"));
+            }
+            sensors.push(crate::sensor::SensorProbe { pipe: 9, cell: ((dist / dx) as usize).min(init.len() - 1), cfg });
+        }
         let mut en = Engine::new(self.rpm);
         en.theta0 = self.theta0;
         en.dtheta_max = self.dtheta_max;
@@ -227,6 +239,7 @@ impl Inline4 {
             eta_ref: Some(EtaRef { rho_atm: self.density(p, t, &Y_AIR), surge: Some(0) }),
             exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: true, ..x }),
             egr_probe: self.egr.map(|_| crate::system::EgrProbe { pipe: Self::PIPE_EGR, left: false }),
+            sensors,
             ..Default::default()
         })
     }
