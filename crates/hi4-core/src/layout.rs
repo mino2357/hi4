@@ -54,6 +54,8 @@ pub struct Inline4 {
     pub closed_ends: bool,
     /// 吸気の入口（大気につながる吸気管の端）の開口の比 ψ（この段階の負荷．S-15 の手順 1．既定 1）
     pub intake_psi: f64,
+    /// 排気の温度の制限（S-16．測る所は排気管の合流部の側の端に置き換える）
+    pub exhaust_limit: Option<crate::system::ExhaustLimit>,
 }
 
 impl Inline4 {
@@ -80,6 +82,7 @@ impl Inline4 {
             reactions: false,
             closed_ends: false,
             intake_psi: 1.0,
+            exhaust_limit: None,
         }
     }
 
@@ -169,6 +172,7 @@ impl Inline4 {
             real: self.real.clone(),
             reactions: self.reactions,
             eta_ref: Some(EtaRef { rho_atm: self.density(p, t, &Y_AIR), surge: Some(0) }),
+            exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: true, ..x }),
             ..Default::default()
         })
     }

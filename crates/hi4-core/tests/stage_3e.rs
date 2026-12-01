@@ -130,6 +130,18 @@ fn k84_e_q03_ignition_control() {
     let p5 = Plant { kl: d(-60.0), a };
     let cmd5 = drive(&c, &mut st5, &p5, d(5.0), 3);
     assert!(st5.k.is_none() && (cmd5 - mbt).abs() <= c.dth, "K-84：MBT が進んだ側にあるのに 3 サイクルで届かない（{:.2}°）", cmd5.to_degrees());
+    // 5 の 3．初めの過渡のノックの名残り（段階 4c の 4 気筒で，初めに上死点にいた気筒だけ 4° 遅い点火に張り付いた）：最初のサイクルだけ −20° でノックし，
+    // その後の本当の限界は −23°（MBT は −37°）．古い θ_K を試し直して捨て，本当の限界のノックしない側に収束する
+    let mut st6 = IgnState::default();
+    let p6 = Plant { kl: d(-23.0), a: 1.0 / d(37.0) }; // 機関で測った傾き（3.7° で I が 1 割）に近い緩い応答
+    let obs6 = |cmd: f64, first: bool| KnockObs { cmd, theta_ign: cmd, theta_50: Some(cmd + d(45.0)), ik_e: if first { 1.3 } else { (p6.a * (p6.kl - cmd)).exp() }, burned: true };
+    let mut cmd6 = d(-20.0);
+    for k in 0..30 {
+        cmd6 = ignition_update(&c, &mut st6, &obs6(cmd6, k == 0));
+    }
+    let (i0, i1) = (obs6(cmd6, false).ik_e, obs6(cmd6 - c.dth, false).ik_e);
+    println!("K-84 初めの過渡のノックの名残り：指令 {:.3}°（限界 −23°），I_K,e {i0:.4}，δθ_ign 進めると {i1:.4}", cmd6.to_degrees());
+    assert!(i0 < 1.0 && i1 >= 1.0, "K-84：古い θ_K に張り付いた（指令 {:.3}°，本当の限界 −23°）", cmd6.to_degrees());
     // 6．最も遅い時期でもノックする：上限に留まる
     let mut st3 = IgnState::default();
     let p3 = Plant { kl: d(40.0), a };

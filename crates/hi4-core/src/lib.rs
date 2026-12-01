@@ -40,6 +40,6 @@ pub use cylinder::{classify, ignition_update, BurnState, BurnedInit, Combustion,
 pub use engine::{firing_offsets, CamPhase, Geometry, Valve};
 pub use layout::{Duct, Inline4};
 pub use operating::{indicators, run_point, OpOptions, OpPoint, OpResult, Sweep};
-pub use system::{steady_start, Dynamics, Dyno, Engine, EtaRef, Link, System, SystemError, SystemParts, VolumeConfig, VolumeInit, VolumeWall};
+pub use system::{exhaust_mean, phi_target_update, steady_start, Dynamics, Dyno, Engine, EtaRef, ExhaustLimit, ExhaustRecord, Link, System, SystemError, SystemParts, VolumeConfig, VolumeInit, VolumeWall};
 pub use thermo::RealGas;
 pub use wall::{Friction, Heat, WallMass};

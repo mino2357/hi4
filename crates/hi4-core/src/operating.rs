@@ -10,16 +10,18 @@ pub struct OpPoint {
     pub load: f64,
 }
 
-/// 運転点の計算の設定（S-15 の手順 4）：周期定常の判定の幅 ε_cyc（既定 1e-3），上限のサイクルの数（既定 40）．
+/// 運転点の計算の設定（S-15 の手順 4）：周期定常の判定の幅 ε_cyc（既定 1e-3），上限のサイクルの数（既定 40），
+/// 排気の温度の制限が合ったとみなす幅 δT_ex [K]（既定 5．S-16 の手順 5，6）．
 #[derive(Clone, Copy, Debug)]
 pub struct OpOptions {
     pub eps: f64,
     pub max_cycles: usize,
+    pub dt_ex: f64,
 }
 
 impl Default for OpOptions {
     fn default() -> Self {
-        OpOptions { eps: 1e-3, max_cycles: 40 }
+        OpOptions { eps: 1e-3, max_cycles: 40, dt_ex: 5.0 }
     }
 }
 
@@ -49,6 +51,9 @@ pub struct OpResult {
     pub eta_th: Option<f64>,
     /// 摩擦平均有効圧 [Pa]（摩擦の仕事 / 全気筒の行程容積）
     pub fmep: f64,
+    /// 排気の温度の平均 [K]（E-N01．測っていないか「無い」なら None）と，目標の当量比（制限の設定があるとき．S-16 の手順 7）
+    pub t_ex: Option<f64>,
+    pub phi_t: Option<f64>,
 }
 
 /// 液体の燃料の低位発熱量 [J/kg]（E-A09 の $H_u$．熱の性質の既定と同じ）．
@@ -56,7 +61,21 @@ pub const H_U: f64 = 44.0e6;
 
 /// 最後の 2 サイクルが周期定常か（K-93 の判定を最後の 2 つに当てたもの．IMEP は max(|IMEP|, 101.325 kPa) で割る）．点火時期を制御していれば，
 /// 最後の 3 サイクルの点火時期の動きが 2 回続けて `dth` 以内．
-fn steady_last(s: &System, eps: f64) -> bool {
+fn steady_last(s: &System, opt: &OpOptions) -> bool {
+    let eps = opt.eps;
+    // 排気の温度の制限（S-16 の手順 6）：φ_t が 2 サイクル続けて動かず，最後のサイクルで温度が上限 + δT_ex 以内か，φ_t が上限か，平均が「無い」
+    if let Some(x) = s.exhaust_limit() {
+        let r: Vec<_> = s.exhaust_series().collect();
+        if r.len() < 3 {
+            return false;
+        }
+        let (z, a, b) = (r[r.len() - 3], r[r.len() - 2], r[r.len() - 1]);
+        let still = (b.phi_t - a.phi_t).abs() <= 1e-4 && (a.phi_t - z.phi_t).abs() <= 1e-4;
+        let within = b.t_ex.is_none_or(|t| t <= x.t_lim + opt.dt_ex) || b.phi_t >= x.phi_max;
+        if !(still && within) {
+            return false;
+        }
+    }
     (0..s.n_cylinders()).all(|n| {
         let c = s.cylinder(n);
         let r: Vec<&CycleRecord> = c.cycle_series().collect();
@@ -112,6 +131,8 @@ pub fn indicators(s: &System, point: OpPoint, converged: bool, cycles: usize) ->
         bsfc,
         eta_th,
         fmep: r0.w_friction / (n as f64 * vd),
+        t_ex: s.exhaust_series().last().and_then(|r| r.t_ex),
+        phi_t: s.phi_target(),
     }
 }
 
@@ -124,7 +145,7 @@ pub fn run_point(build: &dyn Fn(&OpPoint) -> Result<System, SystemError>, point:
     while cycles < opt.max_cycles {
         s.step(4.0 * std::f64::consts::PI / w)?;
         cycles += 1;
-        if steady_last(&s, opt.eps) {
+        if steady_last(&s, opt) {
             converged = true;
             break;
         }

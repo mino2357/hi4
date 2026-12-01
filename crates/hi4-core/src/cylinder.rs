@@ -115,6 +115,9 @@ pub struct IgnState {
     pub n_small: u32,
     /// ノックの区間を進角の側へ開いた後か（そのときだけ θ_S から進角の刻みずつ MBT へ戻る．一度もノックしていなければ MBT へ直に行く）
     pub advancing: bool,
+    /// θ_K を最後にノックで確かめてからのサイクルの数と，収束した区間の θ_K を確かめ済みか（古い θ_K に張り付かないための試し直し）
+    pub k_age: u32,
+    pub k_verified: bool,
 }
 
 /// 1 サイクルの観測（S-12 の手順 3）：今の指令，実際の点火時期，燃えた割合 50 % の角度（届かなければ None），燃焼の終わりの指標，燃えたか（失火でも遅れでもない）．
@@ -133,12 +136,21 @@ pub fn ignition_update(c: &IgnitionControl, st: &mut IgnState, o: &KnockObs) -> 
     if let (true, Some(t50)) = (o.burned && o.ik_e.is_finite() && o.ik_e >= 0.0 && o.theta_ign.is_finite(), o.theta_50.filter(|x| x.is_finite())) {
         st.mbt = Some((o.theta_ign + (c.theta50 - t50)).clamp(c.th_min, c.th_max));
         let (th, l) = (o.theta_ign, o.ik_e.max(1e-300).ln());
+        st.k_age = st.k_age.saturating_add(1);
         if o.ik_e >= 1.0 {
             // ノックした：ノックしないはずの端より遅ければ，その端を捨てる（区間を作り直す）
             if st.s.is_some_and(|(s, _)| th >= s) {
                 st.s = None;
             }
-            st.k = Some(match st.k { Some((k, lk)) if k > th => (k, lk), _ => (th, l) });
+            st.k = Some(match st.k {
+                Some((k, lk)) if k > th => (k, lk),
+                _ => {
+                    // θ_K をこのサイクルのノックで決めた（確かめた）
+                    st.k_age = 0;
+                    st.k_verified = false;
+                    (th, l)
+                }
+            });
             st.n_small = 0;
         } else {
             if st.k.is_some_and(|(k, _)| th <= k) {
@@ -170,7 +182,14 @@ pub fn ignition_update(c: &IgnitionControl, st: &mut IgnState, o: &KnockObs) -> 
         (Some((k, _)), None) => Some(k + c.d_ret),
         (Some((k, lk)), Some((s, ls))) => {
             if s - k <= c.dth {
-                Some(s)
+                // 収束した：θ_K の記録が古ければ（n_margin サイクル以上前．初めの過渡や前の運転点のノックの名残り），θ_K の時期を 1 回試し直す．
+                // ノックすれば確かめ済みにして θ_S へ戻る．しなければ θ_K を捨てて進角の側へ開く（上の食い違いの扱い）
+                if !st.k_verified && st.k_age >= c.n_margin {
+                    Some(k)
+                } else {
+                    st.k_verified = true;
+                    Some(s)
+                }
             } else {
                 // ln I_K,e の割線（区間の端の 1 割より内側．出れば二分）
                 let x = k + lk * (s - k) / (lk - ls);
@@ -526,6 +545,8 @@ pub struct Cylinder {
     pub(crate) m_cmd: f64,
     pub(crate) m_a_last: f64,
     afst: f64,
+    /// 系が与える目標の当量比 φ_t（排気の温度の制限．S-16 の手順 4）．あれば設定の値の代わりに使う
+    pub(crate) phi_override: Option<f64>,
 }
 
 /// 比熱が一定の気体の比エントロピー（定数を除く）．
@@ -538,7 +559,7 @@ impl Cylinder {
     pub fn new(cfg: CylinderConfig, init: &CylinderInit, th_n: f64, gas: &Gas, real: &Option<RealGas>) -> Result<Self, ThermoFail> {
         stub!();
         let v = cfg.geom.volume(th_n);
-        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0, m_cmd: 0.0, m_a_last: 0.0, afst: f64::NAN };
+        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0, m_cmd: 0.0, m_a_last: 0.0, afst: f64::NAN, phi_override: None };
         // 圧力と温度からの密度，比内部エネルギー，比エントロピー
         let state = |t: f64, y: &[f64; NY], w: &mut Warm| -> Result<(f64, f64, f64), ThermoFail> {
             match real {
@@ -1122,7 +1143,7 @@ impl Cylinder {
         if on && !self.inj_on {
             self.acc.inj_s = th;
             // E-N03，E-N04：噴射量の指令（補正 0，ばらつき 1．S-15 の手順 3）
-            self.m_cmd = match inj.phi_target {
+            self.m_cmd = match inj.phi_target.map(|p| self.phi_override.unwrap_or(p)) {
                 Some(phi) if self.afst.is_finite() && self.afst > 0.0 => phi * self.m_a_last.max(0.0) / self.afst, // E-N03
                 _ => inj.m_inj,
             }; // E-N04（g_n = 1，c_com = c_n = 0）
