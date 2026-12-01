@@ -219,7 +219,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 6337 |
+| `docs/changes/2026-11-29-handover.md` | 6631 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -239,3 +239,4 @@
 | `docs/changes/2026-11-30-review-gemini-3.md` | 5408 |
 | `docs/changes/2026-12-01-impl-stage3a.md` | 2891 |
 | `docs/changes/2026-12-01-impl-stage3b.md` | 4669 |
+| `docs/changes/2026-12-01-impl-stage3c3d.md` | 4086 |

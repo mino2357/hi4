@@ -33,7 +33,7 @@ fn rho_pt(g: &RealGas, p: f64, t: f64, y: &[f64; NY]) -> f64 {
 }
 
 fn cyl(comb: Combustion, wall: bool, lift: f64) -> CylinderConfig {
-    CylinderConfig { name: "気筒".into(), geom: geom(), offset: 0.0, intake: valve(350.0, lift, 0.033), exhaust: valve(140.0, lift, 0.028), combustion: Some(comb), wall: wall.then(CylinderWall::default) }
+    CylinderConfig { name: "気筒".into(), geom: geom(), offset: 0.0, intake: valve(350.0, lift, 0.033), exhaust: valve(140.0, lift, 0.028), combustion: Some(comb), wall: wall.then(CylinderWall::default), injection: None }
 }
 
 /// 1 気筒と吸排気の管（各 0.3 m，20 セル．端は容器）．吸気の容器は `p_in`，当量比 `phi` の予混合気．
@@ -242,8 +242,15 @@ fn measure_cycle_series() {
                 sc.spawn(move || {
                     let t0 = std::time::Instant::now();
                     let mut s = firing_system(Combustion::default(), p_in, phi);
-                    run_cycles(&mut s, 20);
-                    let mut out = format!("{name}（{:.1} s）\n", t0.elapsed().as_secs_f64());
+                    let omega = 3000.0 * PI / 30.0;
+                    let mut err = None;
+                    for _ in 0..20 {
+                        if let Err(e) = s.step(4.0 * PI / omega) {
+                            err = Some(format!("{e:?}（クランク角 {:.1}°）", s.theta().to_degrees()));
+                            break;
+                        }
+                    }
+                    let mut out = format!("{name}（{:.1} s）{}\n", t0.elapsed().as_secs_f64(), err.map(|e| format!("：止まった {e}")).unwrap_or_default());
                     for r in s.cylinder(0).cycle_series() {
                         out += &format!("  サイクル {:2}：IMEP {:.5} MPa，x_b,IVC {:.5}，η_b {:.5}，S_L {:.4} m/s，失火 {}，遅れ {}\n", r.cycle, r.imep / 1e6, r.xb_ivc, r.eta_b, r.s_l, r.misfire, r.late);
                     }
@@ -257,3 +264,4 @@ fn measure_cycle_series() {
         }
     });
 }
+

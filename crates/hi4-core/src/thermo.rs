@@ -255,6 +255,23 @@ impl RealGas {
         stub!();
         RU / self.m_a
     }
+    /// 燃料の蒸気の比 enthalpy $h_f(T)$ [J/kg]（生成 enthalpy を含む．S-11 の手順 1 の 7）．
+    pub fn fuel_enthalpy(&self, t: f64) -> f64 {
+        RU * t * h_rt(&self.fuel, t) / self.m_f
+    }
+
+    /// 混合気（温度 `t`，密度 `rho`，組成 `y`）の中の燃料の蒸気の 1 kg あたりの部分 Gibbs エネルギー
+    /// $\hat g_f = h_f(T) - T\,s_f(T, p_f)$ [J/kg]（S-11 の手順 4 の 4．`entropy` の燃料の項と同じ式）．燃料の蒸気が無ければ `None`（$\ln 0$ を作らない）．
+    pub fn fuel_gibbs_partial(&self, t: f64, rho: f64, y: &[f64; NY]) -> Option<f64> {
+        let nf = y[1] / self.m_f;
+        if !(nf > 0.0 && nf.is_finite()) {
+            return None;
+        }
+        // 分圧 p_f/P_STD = n_f ρ R̄ T / P_STD
+        let c = rho * RU * t / P_STD;
+        Some(RU * t * (h_rt(&self.fuel, t) - (s_r(&self.fuel, t) - (nf * c).ln())) / self.m_f)
+    }
+
     /// 燃料の蒸気の気体定数（K-41）．
     pub fn r_fuel(&self) -> f64 {
         stub!();

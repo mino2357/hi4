@@ -19,7 +19,7 @@ fn valve(open_deg: f64, dur_deg: f64, lmax: f64, d: f64) -> Valve {
 
 /// 吸気弁は 350° に開き 240°，排気弁は 140° に開き 240°（圧縮上死点が 0°）．
 fn cyl(name: &str, intake: Valve, exhaust: Valve) -> CylinderConfig {
-    CylinderConfig { name: name.into(), geom: geom(), offset: 0.0, intake, exhaust, combustion: None, wall: None }
+    CylinderConfig { name: name.into(), geom: geom(), offset: 0.0, intake, exhaust, combustion: None, wall: None, injection: None }
 }
 
 fn closed_valves() -> (Valve, Valve) {

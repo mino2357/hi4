@@ -22,6 +22,36 @@ pub struct CylinderConfig {
     pub combustion: Option<Combustion>,
     /// 筒内の壁の熱（Woschni．S-09）．`None` なら断熱
     pub wall: Option<CylinderWall>,
+    /// 直噴（S-11）．`None` なら噴かない（予混合）
+    pub injection: Option<Injection>,
+}
+
+/// 直噴の設定（S-11 の手順 1．既定は `ice_2026` の SPEC-30 から．推定）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Injection {
+    /// 噴射の始まり（気筒のクランク角 [rad]．燃焼の上死点が 0．既定 440°＝吸気上死点後 80°），期間 [rad]（既定 40°）
+    pub theta_inj: f64,
+    pub dtheta_inj: f64,
+    /// 1 サイクルの噴射量 [kg]
+    pub m_inj: f64,
+    /// 気化の時定数 [s]（既定 1.5 ms．正），液体の温度 [K]（既定 300），蒸発潜熱 [J/kg]（既定 350 kJ/kg）
+    pub tau_ev: f64,
+    pub t_l: f64,
+    pub h_fg: f64,
+}
+
+impl Default for Injection {
+    fn default() -> Self {
+        Injection { theta_inj: 440f64.to_radians(), dtheta_inj: 40f64.to_radians(), m_inj: 0.0, tau_ev: 1.5e-3, t_l: 300.0, h_fg: 350.0e3 }
+    }
+}
+
+/// E-I02：噴射の質量流量 [kg/s]．`on` は噴射の期間の中か（ステップの初めの角度で決めたもの）．逆に回る段では 0．
+pub fn injection_rate(inj: &Injection, on: bool, omega: f64) -> f64 {
+    if !on {
+        return 0.0;
+    }
+    inj.m_inj / inj.dtheta_inj * omega.max(0.0) // E-I02
 }
 
 /// 燃焼の設定（S-09 の手順 7．既定は `Combustion::default`）．
@@ -153,14 +183,16 @@ pub struct CylinderInit {
     pub burned: Option<BurnedInit>,
 }
 
-/// 状態量の並び：0 未燃部の質量，1 既燃部の質量，2 全内部エネルギー，3 未燃部のエントロピー，4.. 未燃部の成分の質量，4 + NY.. 既燃部の成分の質量．
-pub(crate) const NQC: usize = 4 + 2 * NY;
+/// 状態量の並び：0 未燃部の質量，1 既燃部の質量，2 全内部エネルギー，3 未燃部のエントロピー，4.. 未燃部の成分の質量，4 + NY.. 既燃部の成分の質量，4 + 2NY 液体の燃料の質量．
+pub(crate) const NQC: usize = 5 + 2 * NY;
 pub(crate) const MU: usize = 0;
 pub(crate) const MB: usize = 1;
 pub(crate) const UU: usize = 2;
 pub(crate) const SU: usize = 3;
 pub(crate) const YU: usize = 4;
 pub(crate) const YB: usize = 4 + NY;
+/// 筒内の液体の燃料の質量（S-11 の手順 3．E-I01）
+pub(crate) const FL: usize = 4 + 2 * NY;
 
 /// 気筒の原始の量（その段の値）．
 #[derive(Clone, Copy, Debug, Default)]
@@ -214,6 +246,21 @@ pub struct CycleRecord {
     /// 図示平均有効圧 $W/V_d$ [Pa]（S-10 の手順 1），着火遅れが燃焼の終わりを越えて燃えなかったか
     pub imep: f64,
     pub late: bool,
+    /// 直噴（S-11 の手順 5）：噴いた質量，噴射の始まりと終わりの気筒のクランク角（無ければ NaN）
+    pub m_inj: f64,
+    pub theta_inj_s: f64,
+    pub theta_inj_e: f64,
+    /// 排気弁を出た未燃の空気 $m_{sc}$（E-I04），吸気弁から入った未燃の空気，吸気弁が閉じた時点の筒内の未燃の空気，TR（E-I05．入った空気が無ければ NaN）
+    pub m_sc: f64,
+    pub m_a_in: f64,
+    pub m_a_ivc: f64,
+    pub tr: f64,
+    /// 排気弁を出た気体の全体の当量比，点火の時点の当量比，筒内から吸気側へ戻った質量
+    pub phi_ex: f64,
+    pub phi_c: f64,
+    pub backflow_in: f64,
+    /// サイクルの終わり（吸気弁が閉じた時点）の筒内の温度 [K]
+    pub t_ivc: f64,
 }
 
 /// サイクルの系列の分類（S-10 の手順 2．K-79）．
@@ -266,6 +313,22 @@ pub(crate) struct Acc {
     pub theta_s: f64,
     pub theta_e: f64,
     pub late: bool,
+    pub m_inj: f64,
+    pub inj_s: f64,
+    pub inj_e: f64,
+    pub m_sc: f64,
+    pub m_a_in: f64,
+    pub ex_fuel: f64,
+    pub ex_air: f64,
+    pub phi_c: f64,
+    pub back_in: f64,
+}
+
+impl Acc {
+    /// 新しいサイクルの初めの値（噴射の角度は無し）．
+    pub(crate) fn start(u: f64, cycle: i64, m_ivc: f64, xb_ivc: f64) -> Self {
+        Acc { u_start: u, cycle, m_ivc, xb_ivc, inj_s: f64::NAN, inj_e: f64::NAN, ..Default::default() }
+    }
 }
 
 pub struct Cylinder {
@@ -297,6 +360,12 @@ pub struct Cylinder {
     pub(crate) saved_st: CylinderState,
     warm_u: Warm,
     warm_b: Warm,
+    /// 直噴（S-11）：噴射の期間の中か（ステップの初めの角度で決める）とステップの初めの値，液体の比 enthalpy $h_{f,l}$，作ってから噴いた質量とステップの初めの値
+    pub(crate) inj_on: bool,
+    pub(crate) inj_on0: bool,
+    h_fl: f64,
+    pub(crate) inj_sum: f64,
+    pub(crate) inj_sum0: f64,
 }
 
 /// 比熱が一定の気体の比エントロピー（定数を除く）．
@@ -309,7 +378,7 @@ impl Cylinder {
     pub fn new(cfg: CylinderConfig, init: &CylinderInit, th_n: f64, gas: &Gas, real: &Option<RealGas>) -> Result<Self, ThermoFail> {
         stub!();
         let v = cfg.geom.volume(th_n);
-        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default() };
+        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0 };
         // 圧力と温度からの密度，比内部エネルギー，比エントロピー
         let state = |t: f64, y: &[f64; NY], w: &mut Warm| -> Result<(f64, f64, f64), ThermoFail> {
             match real {
@@ -356,7 +425,10 @@ impl Cylinder {
         c.st.p = init.p;
         c.st.t_b = init.burned.map(|b| b.t).unwrap_or(0.0);
         c.wref = (init.p, v, init.t);
-        c.acc.u_start = c.q[UU];
+        c.acc = Acc::start(c.q[UU], 0, 0.0, 0.0);
+        if let (Some(inj), Some(rg)) = (c.cfg.injection, real.as_ref()) {
+            c.h_fl = rg.fuel_enthalpy(inj.t_l) - inj.h_fg; // S-11 の手順 1 の 7
+        }
         if let Some(cb) = c.cfg.combustion {
             // 次の点火：圧縮上死点（θ_n = 4πk）からの角度
             let k = ((th_n - cb.ignition) / CYCLE).floor() + 1.0;
@@ -614,6 +686,7 @@ impl Cylinder {
             };
             self.burn.s_l = s_l;
             self.acc.s_l = s_l;
+            self.acc.phi_c = phi;
             if s_l <= 0.0 || omega <= 0.0 || self.st.two {
                 // 失火：G，着火遅れ，期間を計算しない（S-09 の手順 1）
                 self.burn.phase = 3;
@@ -714,6 +787,25 @@ impl Cylinder {
             self.acc.q_wall += wgt * dt * q;
             self.heat_sum += wgt * dt * q;
         }
+        if let Some(inj) = self.cfg.injection {
+            let rg = real.as_ref().ok_or(ThermoFail::OutOfRange)?;
+            let r_inj = injection_rate(&inj, self.inj_on, omega);
+            let ev = self.q[FL].max(0.0) / inj.tau_ev; // E-I03
+            self.k[FL] += r_inj - ev; // E-I01
+            self.acc.m_inj += wgt * dt * r_inj;
+            self.inj_sum += wgt * dt * r_inj;
+            if ev > 0.0 {
+                // 気化した燃料は未燃部（1 ゾーンなら筒内）の燃料の蒸気になり，h_{f,l} を持ち込む（E-Z03）
+                self.k[MU] += ev;
+                self.k[YU + 1] += ev;
+                self.k[UU] += ev * self.h_fl;
+                if st.two {
+                    // S-11 の手順 4 の 3：T_u dS_u = dU_u + p dV_u − ĝ_f dm_f．燃料の蒸気が無ければ誤り（ln 0 を作らない）
+                    let g = rg.fuel_gibbs_partial(st.t_u, st.rho_u, &st.y_u).ok_or(ThermoFail::OutOfRange)?;
+                    self.k[SU] += ev * (self.h_fl - g) / st.t_u;
+                }
+            }
+        }
         let (Some(cb), Some(rg)) = (self.cfg.combustion, real.as_ref()) else { return Ok(()) };
         if self.burn.phase == 2 && st.two {
             let r = burn_rate(&cb, self.q[MU], th, self.burn.theta_s, self.burn.theta_e, self.burn.dtb, omega);
@@ -798,6 +890,58 @@ impl Cylinder {
     /// 最後に終わったサイクルの記録．
     pub fn last_cycle(&self) -> Option<CycleRecord> {
         self.last
+    }
+
+    /// 既燃部の質量 [kg] と組成（1 ゾーンなら 0）．
+    pub fn burned_mass(&self) -> f64 {
+        self.q[MB]
+    }
+    pub fn burned_composition(&self) -> [f64; NY] {
+        let mb = self.q[MB];
+        std::array::from_fn(|k| if mb > 0.0 { self.q[YB + k] / mb } else { 0.0 })
+    }
+
+    /// 筒内の液体の燃料の質量 [kg]，その比 enthalpy $h_{f,l}$ [J/kg]，作ってから噴いた質量 [kg]（S-11）．
+    pub fn liquid_fuel(&self) -> f64 {
+        self.q[FL]
+    }
+    pub fn liquid_enthalpy(&self) -> f64 {
+        self.h_fl
+    }
+    pub fn injected_total(&self) -> f64 {
+        self.inj_sum
+    }
+    /// 液体の燃料を置く（テストで初めの状態を作るとき）．
+    pub fn set_liquid_fuel(&mut self, m: f64) {
+        self.q[FL] = m;
+    }
+
+    /// 噴射の出来事（S-11 の手順 2）：ステップの初めの気筒のクランク角 `th` で，噴射の期間の中かを決める．境目までの残りが `tol` より小さければ越えたものとする．
+    pub(crate) fn inj_event(&mut self, th: f64, tol: f64) {
+        let Some(inj) = self.cfg.injection else { return };
+        let pos = (th - inj.theta_inj).rem_euclid(CYCLE);
+        let on = pos < inj.dtheta_inj - tol || pos > CYCLE - tol;
+        if on && !self.inj_on {
+            self.acc.inj_s = th;
+        }
+        if !on && self.inj_on {
+            self.acc.inj_e = th;
+        }
+        self.inj_on = on;
+    }
+
+    /// 次の噴射の境目（始まりか終わり）までの気筒のクランク角 [rad]（S-11 の手順 2 の 1，4）．
+    pub(crate) fn inj_next(&self, th: f64, tol: f64) -> Option<f64> {
+        let inj = self.cfg.injection?;
+        let d = |b: f64| {
+            let d = (b - th).rem_euclid(CYCLE);
+            if d < tol || d > CYCLE - tol {
+                d + CYCLE
+            } else {
+                d
+            }
+        };
+        Some(d(inj.theta_inj).min(d(inj.theta_inj + inj.dtheta_inj)))
     }
 
     /// 最近の N_REC サイクルの記録（古い順．S-10 の手順 1）．

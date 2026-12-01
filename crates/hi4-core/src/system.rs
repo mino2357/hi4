@@ -8,7 +8,7 @@ use crate::end::EndConfig;
 use crate::flux::Prim;
 use crate::gas::Gas;
 use crate::pipe::{Error, Pipe, PipeConfig};
-use crate::cylinder::{Cylinder, CylinderConfig, CylinderInit, CylinderState, CycleRecord, MB, MU, NQC, UU, YB, YU};
+use crate::cylinder::{Cylinder, CylinderConfig, CylinderInit, CylinderState, CycleRecord, FL, MB, MU, NQC, UU, YB, YU};
 use crate::engine::CYCLE;
 use crate::junction::{Branch, Junction, JunctionConfig, JunctionStats};
 use crate::thermo::{RealGas, Warm};
@@ -192,6 +192,16 @@ impl System {
         let reactions = pipes.first().map(|p| p.0.reactions).unwrap_or(reactions_p) && real.is_some();
         if cylinders.iter().any(|(c, _)| c.combustion.is_some()) && real.is_none() {
             return Err(SystemError::Config("燃焼には 6 成分の気体が要る"));
+        }
+        for (c, _) in &cylinders {
+            if let Some(inj) = c.injection {
+                if real.is_none() {
+                    return Err(SystemError::Config("直噴には 6 成分の気体が要る"));
+                }
+                if !(inj.tau_ev > 0.0 && inj.dtheta_inj > 0.0 && inj.dtheta_inj < crate::engine::CYCLE && inj.m_inj >= 0.0 && inj.t_l > 0.0) {
+                    return Err(SystemError::Config("直噴の設定：気化の時定数と噴射の期間は正，期間は 1 サイクルより短い，噴射量は 0 以上"));
+                }
+            }
         }
         if pipes.iter().any(|(c, _)| c.double_flux) {
             return Err(SystemError::Config("系では double-flux の管を使えない（管と容積の境でエネルギーが保存しない．Q-10 で採らない比べの選択）"));
@@ -383,6 +393,11 @@ impl System {
             for k in 0..NY {
                 t[2 + k] += y[k];
             }
+            // 液体の燃料（S-11 の手順 6）：質量，エネルギー m_{f,l} h_{f,l}，燃料の成分に数える
+            let ml = c.q[FL];
+            t[0] += ml;
+            t[1] += ml * c.liquid_enthalpy();
+            t[3] += ml;
         }
         t
     }
@@ -533,6 +548,8 @@ impl System {
             c.heat_sum = c.heat_sum0;
             c.burn = c.burn0;
             c.made = [0.0; 2];
+            c.inj_on = c.inj_on0;
+            c.inj_sum = c.inj_sum0;
         }
         self.qwall = self.qwall0;
         self.produced = self.produced0;
@@ -566,10 +583,19 @@ impl System {
             c.heat_sum0 = c.heat_sum;
             c.burn0 = c.burn;
             c.made = [0.0; 2];
+            c.inj_on0 = c.inj_on;
+            c.inj_sum0 = c.inj_sum;
         }
         let mut dt = dt_max;
         if let Some(en) = self.engine {
             dt = dt.min(en.dtheta_max / en.omega()); // S-08 の手順 6
+            // 噴射の始まりと終わりでステップがちょうど終わるように（S-11 の手順 2 の 1．丸めの大きさの残りは越えたものとする）
+            let (th, tol) = (self.theta(), 1e-6 * en.dtheta_max);
+            for c in &self.cyls {
+                if let Some(d) = c.inj_next(th - c.cfg.offset, tol) {
+                    dt = dt.min(d / en.omega());
+                }
+            }
         }
         for i in 0..self.pipes.len() {
             match self.pipes[i].begin_step() {
@@ -587,7 +613,9 @@ impl System {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
+            let tol = self.engine.map(|e| 1e-6 * e.dtheta_max).unwrap_or(0.0);
             let c = &mut self.cyls[i];
+            c.inj_event(th, tol);
             c.q0 = c.q;
         }
         // SSP-RK3 の段の時刻（t，t + Δt，t + Δt/2）
@@ -666,8 +694,16 @@ impl System {
                             c.k[YU + j] += sgn * f.y[j]; // E-Z05
                         }
                         c.acc.hv += wgt * dt * sgn * f.e;
+                        let w = wgt * dt * sgn;
                         if intake {
-                            c.acc.m_intake += wgt * dt * sgn * f.m;
+                            c.acc.m_intake += w * f.m;
+                            c.acc.m_a_in += w * f.y[0]; // E-I05 の分母
+                            c.acc.back_in += (-w * f.m).max(0.0);
+                        } else {
+                            // 筒内から出る向きを正に（E-I04）
+                            c.acc.m_sc -= w * f.y[0];
+                            c.acc.ex_fuel -= w * (f.y[1] + f.y[3]);
+                            c.acc.ex_air -= w * (f.y[0] + f.y[2]);
                         }
                     }
                 }
@@ -740,6 +776,7 @@ impl System {
     /// サイクルの終わりと吸気弁の閉じを見て記録する（S-08 の手順 8．E-Z13）．
     fn cycle_records(&mut self, th0: f64, th1: f64) {
         let Some(en) = self.engine else { return };
+        let af_st = self.real.as_ref().map(|g| g.af_st()).unwrap_or(f64::NAN);
         for c in self.cyls.iter_mut() {
             let (a, b) = (th0 - c.cfg.offset, th1 - c.cfg.offset);
             let iv = &c.cfg.intake;
@@ -767,6 +804,17 @@ impl System {
                     p_max: a.p_max,
                     imep: a.work / c.cfg.geom.vd(), // S-10 の手順 1
                     late: a.late,
+                    m_inj: a.m_inj,
+                    theta_inj_s: a.inj_s,
+                    theta_inj_e: a.inj_e,
+                    m_sc: a.m_sc, // E-I04
+                    m_a_in: a.m_a_in,
+                    m_a_ivc: c.q[YU],
+                    tr: if a.m_a_in > 0.0 { c.q[YU] / a.m_a_in } else { f64::NAN }, // E-I05
+                    phi_ex: af_st * a.ex_fuel / a.ex_air,
+                    phi_c: a.phi_c,
+                    backflow_in: a.back_in,
+                    t_ivc: c.st.t_u,
                 };
                 c.last = Some(rec);
                 if c.series.len() == crate::cylinder::N_REC {
@@ -775,7 +823,7 @@ impl System {
                 c.series.push_back(rec);
                 let mu = c.q[MU];
                 // 次のサイクルの初め：吸気弁が閉じた時点の量（点火の失火の判定と層流燃焼速度にも使う）
-                c.acc = crate::cylinder::Acc { u_start: u, cycle: a.cycle + 1, m_ivc: c.q[MU] + c.q[MB], xb_ivc: (c.q[YU + 2] + c.q[YU + 3]) / mu, ..Default::default() }; // E-Z13
+                c.acc = crate::cylinder::Acc::start(u, a.cycle + 1, c.q[MU] + c.q[MB], (c.q[YU + 2] + c.q[YU + 3]) / mu); // E-Z13
                 c.wref = (c.st.p, c.st.v, c.st.t_u); // Woschni の基準（E-Y01）
             }
         }

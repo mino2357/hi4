@@ -34,7 +34,7 @@ pub use flux::Prim;
 pub use gas::Gas;
 pub use pipe::{EndResult, Error, Limiter, Pipe, PipeConfig};
 pub use junction::{JunctionConfig, JunctionStats};
-pub use cylinder::{classify, BurnState, BurnedInit, Combustion, CycleClass, CycleRecord, CylinderConfig, CylinderInit, CylinderState, CylinderWall};
+pub use cylinder::{classify, BurnState, BurnedInit, Combustion, CycleClass, CycleRecord, Injection, CylinderConfig, CylinderInit, CylinderState, CylinderWall};
 pub use engine::{CamPhase, Geometry, Valve};
 pub use system::{Engine, Link, System, SystemError, SystemParts, VolumeConfig, VolumeInit, VolumeWall};
 pub use thermo::RealGas;
