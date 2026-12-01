@@ -115,6 +115,9 @@ pub struct IgnState {
     pub n_small: u32,
     /// ノックの区間を進角の側へ開いた後か（そのときだけ θ_S から進角の刻みずつ MBT へ戻る．一度もノックしていなければ MBT へ直に行く）
     pub advancing: bool,
+    /// θ_K を最後にノックで確かめてからのサイクルの数と，収束した区間の θ_K を確かめ済みか（古い θ_K に張り付かないための試し直し）
+    pub k_age: u32,
+    pub k_verified: bool,
 }
 
 /// 1 サイクルの観測（S-12 の手順 3）：今の指令，実際の点火時期，燃えた割合 50 % の角度（届かなければ None），燃焼の終わりの指標，燃えたか（失火でも遅れでもない）．
@@ -133,12 +136,21 @@ pub fn ignition_update(c: &IgnitionControl, st: &mut IgnState, o: &KnockObs) -> 
     if let (true, Some(t50)) = (o.burned && o.ik_e.is_finite() && o.ik_e >= 0.0 && o.theta_ign.is_finite(), o.theta_50.filter(|x| x.is_finite())) {
         st.mbt = Some((o.theta_ign + (c.theta50 - t50)).clamp(c.th_min, c.th_max));
         let (th, l) = (o.theta_ign, o.ik_e.max(1e-300).ln());
+        st.k_age = st.k_age.saturating_add(1);
         if o.ik_e >= 1.0 {
             // ノックした：ノックしないはずの端より遅ければ，その端を捨てる（区間を作り直す）
             if st.s.is_some_and(|(s, _)| th >= s) {
                 st.s = None;
             }
-            st.k = Some(match st.k { Some((k, lk)) if k > th => (k, lk), _ => (th, l) });
+            st.k = Some(match st.k {
+                Some((k, lk)) if k > th => (k, lk),
+                _ => {
+                    // θ_K をこのサイクルのノックで決めた（確かめた）
+                    st.k_age = 0;
+                    st.k_verified = false;
+                    (th, l)
+                }
+            });
             st.n_small = 0;
         } else {
             if st.k.is_some_and(|(k, _)| th <= k) {
@@ -170,7 +182,14 @@ pub fn ignition_update(c: &IgnitionControl, st: &mut IgnState, o: &KnockObs) -> 
         (Some((k, _)), None) => Some(k + c.d_ret),
         (Some((k, lk)), Some((s, ls))) => {
             if s - k <= c.dth {
-                Some(s)
+                // 収束した：θ_K の記録が古ければ（n_margin サイクル以上前．初めの過渡や前の運転点のノックの名残り），θ_K の時期を 1 回試し直す．
+                // ノックすれば確かめ済みにして θ_S へ戻る．しなければ θ_K を捨てて進角の側へ開く（上の食い違いの扱い）
+                if !st.k_verified && st.k_age >= c.n_margin {
+                    Some(k)
+                } else {
+                    st.k_verified = true;
+                    Some(s)
+                }
             } else {
                 // ln I_K,e の割線（区間の端の 1 割より内側．出れば二分）
                 let x = k + lk * (s - k) / (lk - ls);

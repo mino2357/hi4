@@ -212,3 +212,43 @@ fn measure_performance() {
         }
     });
 }
+
+/// 測ること：2000 rpm の全負荷で，気筒ごとの点火時期とノックの指標のサイクルごとの履歴（初めのクランク角を変えて，遅れる気筒が入れ替わるかを見る）．
+#[test]
+#[ignore]
+fn measure_knock_history_by_cylinder() {
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = [PI, 2.0 * PI]
+            .map(|th0| {
+                sc.spawn(move || {
+                    let comb = Combustion { control: Some(IgnitionControl::default()), ..Default::default() };
+                    let inj = Injection { phi_target: Some(1.0), ..Default::default() };
+                    let mut e = Inline4::new(cylinder(Some(comb), Some(inj)), Y_AIR, Some(RealGas::default()));
+                    e.reactions = true;
+                    e.rpm = 2000.0;
+                    e.theta0 = th0;
+                    e.dynamics = Some(Dynamics::new(Dyno::Fixed));
+                    let mut s = e.build().unwrap();
+                    let w = 2000.0 * PI / 30.0;
+                    for _ in 0..12 {
+                        s.step(CYCLE / w).unwrap();
+                    }
+                    let mut out = format!("初めのクランク角 {:.0}°\n", th0.to_degrees());
+                    for n in 0..4 {
+                        out += &format!("  気筒 {}：", n + 1);
+                        for r in s.cylinder(n).cycle_series() {
+                            out += &format!("[{:.2}° I {:.3}{}] ", r.theta_ign.to_degrees(), r.ik_e, if r.knock { " K" } else { "" });
+                        }
+                        let b = s.cylinder(n).burn_state();
+                        out += &format!("\n    制御の状態：θ_K {:?}，θ_S {:?}，MBT {:?}\n", b.ign.k.map(|x| (x.0.to_degrees() * 100.0).round() / 100.0), b.ign.s.map(|x| (x.0.to_degrees() * 100.0).round() / 100.0), b.ign.mbt.map(|x| (x.to_degrees() * 100.0).round() / 100.0));
+                    }
+                    out
+                })
+            })
+            .into_iter()
+            .collect();
+        for h in hs {
+            println!("{}", h.join().unwrap());
+        }
+    });
+}
