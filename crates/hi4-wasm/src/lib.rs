@@ -132,16 +132,17 @@ pub extern "C" fn hi4_bench_system(n: u32, steps: u32, reactions: u32) -> f64 {
 }
 
 /// 段階 3a の測定の系：気筒 `ncyl` 個（それぞれ吸気の管と排気の管．各 `n` セル，長さ 0.3 m．外側は 1 気圧の容器）．3000 rpm．
-/// `fire` は燃焼あり（予混合 φ 1，Woschni の壁の熱，反応あり．6 成分のとき．S-09 の測ること 2）．
-pub fn bench_engine(ncyl: usize, n: usize, real: bool, fire: bool) -> hi4_core::System {
-    use hi4_core::{CamPhase, Combustion, CylinderConfig, CylinderInit, CylinderWall, Engine, EndConfig, Geometry, Link, SystemParts, Valve};
-    let fire = fire && real;
+/// `fire` は燃焼：0 なし，1 予混合 φ 1，2 直噴（吸気上死点後 80°，3.7e-5 kg）．Woschni の壁の熱，反応あり．6 成分のとき（S-09 の測ること 2，S-11 の測ること 4）．
+pub fn bench_engine(ncyl: usize, n: usize, real: bool, fire: u8) -> hi4_core::System {
+    use hi4_core::{CamPhase, Combustion, CylinderConfig, CylinderInit, CylinderWall, Engine, EndConfig, Geometry, Injection, Link, SystemParts, Valve};
+    let di = fire == 2 && real;
+    let fire = fire > 0 && real;
     use std::f64::consts::PI;
     let g = RealGas::default();
     let geom = Geometry { bore: 0.086, stroke: 0.086, rod: 0.1435, cr: 10.0 };
     let valve = |o: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
     let (p, t) = (101_325.0, 300.0);
-    let y0 = if fire {
+    let y0 = if fire && !di {
         let f = 1.0 / (g.af_st() + 1.0);
         [1.0 - f, f, 0.0, 0.0, 0.0, 0.0]
     } else {
@@ -166,7 +167,7 @@ pub fn bench_engine(ncyl: usize, n: usize, real: bool, fire: bool) -> hi4_core::
         pipes.push((c, vec![Prim { rho, u: 0.0, p, y: y0 }; n]));
         links.push([Link::Fixed(atm), Link::Cylinder { index: k, intake: true }]);
         links.push([Link::Cylinder { index: k, intake: false }, Link::Fixed(atm)]);
-        let cfg = CylinderConfig { name: format!("気筒 {k}"), geom, offset: k as f64 * PI, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028), combustion: fire.then(Combustion::default), wall: fire.then(CylinderWall::default) };
+        let cfg = CylinderConfig { name: format!("気筒 {k}"), geom, offset: k as f64 * PI, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028), combustion: fire.then(Combustion::default), wall: fire.then(CylinderWall::default), injection: di.then(|| Injection { m_inj: 3.7e-5, ..Default::default() }) };
         // 初めの状態：下死点の 1 気圧，300 K からの等エントロピーの圧縮の値（気筒の位相に合わせる．上死点の近くで冷えすぎないように）
         let r = geom.volume(PI) / geom.volume(PI - k as f64 * PI);
         cyls.push((cfg, CylinderInit { p: p * r.powf(1.35), t: t * r.powf(0.35), y: y0, burned: None }));

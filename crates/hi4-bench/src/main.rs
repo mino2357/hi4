@@ -54,17 +54,17 @@ fn main() {
     }
     // 段階 3a：気筒と吸排気の管（S-08 の測ること 1）
     if a.get(3).is_none() {
-        for (ncyl, real, fire) in [(1usize, true, false), (4, true, false), (4, false, false), (1, true, true), (4, true, true)] {
+        for (ncyl, real, fire) in [(1usize, true, 0u8), (4, true, 0), (4, false, 0), (1, true, 1), (4, true, 1), (4, true, 2)] {
             let n = 20;
             let mut s = hi4_wasm::bench_engine(ncyl, n, real, fire);
-            let _ = s.step(if fire { 0.08 } else { 0.01 });
+            let _ = s.step(if fire > 0 { 0.08 } else { 0.01 });
             let t0 = Instant::now();
             let st0 = s.steps();
             s.step(0.04).expect("測定");
             let sec = t0.elapsed().as_secs_f64();
             let steps = (s.steps() - st0) as f64;
             let cells = (2 * ncyl * n) as f64;
-            println!("native 気筒 {ncyl}（管 {} 本 × {n} セル，6 成分 {real}，燃焼 {fire}，3000 rpm，1 サイクル）: steps={steps} time={sec:.3}s ns_per_pipe_cell_stage={:.1}（気筒を含む全体を管のセルの数で割った値）", 2 * ncyl, sec * 1e9 / (cells * steps * 3.0));
+            println!("native 気筒 {ncyl}（管 {} 本 × {n} セル，6 成分 {real}，燃焼 {}，3000 rpm，1 サイクル）: steps={steps} time={sec:.3}s ns_per_pipe_cell_stage={:.1}（気筒を含む全体を管のセルの数で割った値）", 2 * ncyl, ["なし", "予混合", "直噴"][fire as usize], sec * 1e9 / (cells * steps * 3.0));
         }
     }
 }

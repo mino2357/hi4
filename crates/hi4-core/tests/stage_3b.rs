@@ -129,7 +129,7 @@ fn k75_e_y03_e_y04_wall_heat_split() {
 }
 
 fn cyl(name: &str, comb: Option<Combustion>, wall: Option<CylinderWall>, iv: Valve, ev: Valve) -> CylinderConfig {
-    CylinderConfig { name: name.into(), geom: geom(), offset: 0.0, intake: iv, exhaust: ev, combustion: comb, wall }
+    CylinderConfig { name: name.into(), geom: geom(), offset: 0.0, intake: iv, exhaust: ev, combustion: comb, wall, injection: None }
 }
 
 /// 弁を閉じた気筒（予混合 φ 1，下死点 1 気圧 330 K から）を `dmax` 度の刻みで回す系．
