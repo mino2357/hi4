@@ -37,9 +37,10 @@ pub struct Inline4 {
     pub exhaust_pipe: Duct,
     /// セルの幅の目安 [m]（管ごとに長さを割り切るセルの数にする）
     pub dx: f64,
-    /// 回転数 [rpm]，初めのクランク角 [rad]
+    /// 回転数 [rpm]，初めのクランク角 [rad]，1 ステップのクランク角の上限 [rad]（既定 0.5°）
     pub rpm: f64,
     pub theta0: f64,
+    pub dtheta_max: f64,
     /// 大気の圧力 [Pa]，温度 [K]，吸気の大気の組成（予混合なら燃料の蒸気を含む）
     pub p_atm: f64,
     pub t_atm: f64,
@@ -66,6 +67,7 @@ impl Inline4 {
             dx: 0.02,
             rpm: 3000.0,
             theta0: PI,
+            dtheta_max: 0.5f64.to_radians(),
             p_atm: 101_325.0,
             t_atm: 300.0,
             y_intake,
@@ -148,6 +150,7 @@ impl Inline4 {
             .collect();
         let mut en = Engine::new(self.rpm);
         en.theta0 = self.theta0;
+        en.dtheta_max = self.dtheta_max;
         System::build(SystemParts {
             pipes,
             volumes: vec![(VolumeConfig { name: "サージタンク".into(), volume: self.surge_volume, wall: None }, VolumeInit { p, t, y: self.y_intake })],

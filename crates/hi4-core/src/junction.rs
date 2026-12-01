@@ -66,6 +66,9 @@ pub struct Junction {
     warm: Warm,
     /// 前の段の枝の向き（入るなら真）
     dir: [bool; MAX_BRANCH],
+    /// 前の評価の，出る枝の流量（内側の区間を，その近くから作る．速さのため）
+    m_last: [f64; MAX_BRANCH],
+
     /// ステップの初めの値（系が途中で止めたときに戻す．外部のレビュー 3 の P1-6-3）
     saved: Snap,
 }
@@ -81,6 +84,7 @@ struct Snap {
     r: f64,
     dir: [bool; MAX_BRANCH],
     stats: JunctionStats,
+    m_last: [f64; MAX_BRANCH],
 }
 
 /// ある $p_J$ での評価の結果．
@@ -104,18 +108,18 @@ const MAX_IT: u32 = 200;
 
 impl Junction {
     pub fn new(cfg: JunctionConfig, branches: Vec<Branch>) -> Self {
-        Junction { cfg, branches, p: 0.0, h: 0.0, y: [0.0; NY], t: 300.0, gamma: 1.4, r: 287.0, stats: JunctionStats::default(), warm: Warm::default(), dir: [false; MAX_BRANCH], saved: Snap::default() }
+        Junction { cfg, branches, p: 0.0, h: 0.0, y: [0.0; NY], t: 300.0, gamma: 1.4, r: 287.0, stats: JunctionStats::default(), warm: Warm::default(), dir: [false; MAX_BRANCH], m_last: [0.0; MAX_BRANCH], saved: Snap::default() }
     }
 
     /// ステップの初めの状態を写す．
     pub fn save(&mut self) {
-        self.saved = Snap { p: self.p, h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, dir: self.dir, stats: self.stats };
+        self.saved = Snap { p: self.p, h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, dir: self.dir, stats: self.stats, m_last: self.m_last };
     }
 
     /// ステップの初めの状態に戻す．
     pub fn restore(&mut self) {
         let s = self.saved;
-        (self.p, self.h, self.y, self.t, self.gamma, self.r, self.dir, self.stats) = (s.p, s.h, s.y, s.t, s.gamma, s.r, s.dir, s.stats);
+        (self.p, self.h, self.y, self.t, self.gamma, self.r, self.dir, self.stats, self.m_last) = (s.p, s.h, s.y, s.t, s.gamma, s.r, s.dir, s.stats, s.m_last);
     }
 
     /// 初めの値：枝の端のセルの圧力の平均と，最初の枝の端のセルの気体．
@@ -389,6 +393,46 @@ impl Junction {
                 ev.res[j] = Some(r0);
                 continue;
             }
+            // g(m) = m − m_end(p + D(m))：g(a) ≤ 0，g(0) = −m0 > 0（g は m について増える）
+            let g = |m: f64| -> Result<(f64, f64, EndResult), Error> {
+                let (me, r) = solve_at(p + d_of(m))?;
+                Ok((m - me, me, r))
+            };
+            // 前の評価の流量の近くから区間を作る（速さのため）：前の値で評価し，根の側へ幅 1e-4 |m| から 4 倍ずつ広げて符号が変わる所を探す．
+            // 容器の圧力が正でない所や，管端が求まらない所に出たら，下の作り方（下端から）にする
+            let mut warm: Option<(f64, f64, f64, f64)> = None;
+            let mp = self.m_last[j];
+            if mp < 0.0 && mp.is_finite() && p + d_of(mp) > 0.0 {
+                if let Ok((g0, me0, r0)) = g(mp) {
+                    if g0 == 0.0 {
+                        ev.m[j] = me0;
+                        ev.res[j] = Some(r0);
+                        continue;
+                    }
+                    let up = g0 < 0.0;
+                    let (mut x, mut gx, mut d) = (mp, g0, 1e-4 * mp.abs());
+                    for _ in 0..40 {
+                        let y = if up { x + d } else { x - d };
+                        if up && y >= 0.0 {
+                            warm = Some((x, gx, 0.0, -m0));
+                            break;
+                        }
+                        let py = p + d_of(y);
+                        if py.is_nan() || py <= 0.0 {
+                            break;
+                        }
+                        let Ok((gy, _, _)) = g(y) else { break };
+                        if (gy >= 0.0) == up {
+                            warm = Some(if up { (x, gx, y, gy) } else { (y, gy, x, gx) });
+                            break;
+                        }
+                        (x, gx, d) = (y, gy, d * 4.0);
+                    }
+                }
+            }
+            let (mut a, ga0, c0, gc0) = if let Some(w) = warm {
+                w
+            } else {
             // 区間の下端：m_end(p + D_max)（D ≤ D_max なので，根はこれと 0 の間）．下端で容器の圧力 p + D(m) が正でなければ，
             // 正になる所まで 0 の側へ二分で縮める（m = 0 では D = 0 で正．利用者の指摘：下端の評価だけで誤って止めない）
             let (mut a, _) = solve_at(p + d_max)?;
@@ -405,13 +449,9 @@ impl Junction {
                     return Err(Error::Junction("合流部の出る枝の容器の圧力が正にならない"));
                 }
             }
-            // g(m) = m − m_end(p + D(m))：g(a) ≤ 0，g(0) = −m0 > 0（g は m について増える）
-            let g = |m: f64| -> Result<(f64, f64, EndResult), Error> {
-                let (me, r) = solve_at(p + d_of(m))?;
-                Ok((m - me, me, r))
-            };
-            // （試し）下端で管端の状態が求まらなければ，求まる所まで 0 の側へ二分で縮める
-            if g(a).is_err() {
+            // 下端で枝の管端の状態が求まらない（温度の逆算の範囲を出る）ときも，求まる所まで 0 の側へ二分で縮める（S-06．根そのものが求まらないときだけ誤り）
+            let mut ga_res = g(a);
+            if ga_res.is_err() {
                 shrunk = true;
                 let (mut bad, mut good) = (a, 0.0_f64);
                 for _ in 0..60 {
@@ -419,8 +459,9 @@ impl Junction {
                     if g(mid).is_ok() { good = mid } else { bad = mid }
                 }
                 a = good;
+                ga_res = g(a);
             }
-            let (ga0, me_a, ra) = g(a)?;
+            let (ga0, me_a, ra) = ga_res?;
             if ga0 > 0.0 && shrunk {
                 // この p_J では，容器の圧力が正でいられる範囲に根が無い：流量を限界に置いて和を求め，外側の挟み込みは続ける
                 ev.m[j] = a;
@@ -434,8 +475,10 @@ impl Junction {
                 ev.res[j] = Some(ra);
                 continue;
             }
+            (a, ga0, 0.0, -m0)
+            };
             let mut ga = ga0;
-            let (mut c, mut gc) = (0.0, -m0);
+            let (mut c, mut gc) = (c0, gc0);
             let mut it = 0;
             let mut side = 0i32;
             let best = loop {
@@ -478,6 +521,7 @@ impl Junction {
             ev.s += ev.m[j]; // E-J03
             ev.abs += ev.m[j].abs();
         }
+        self.m_last = ev.m;
         Ok(ev)
     }
 }

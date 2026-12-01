@@ -206,8 +206,9 @@ pub enum ThermoFail {
     Equilibrium,
 }
 
-const T_MIN: f64 = 200.0;
-const T_MAX: f64 = 4000.0;
+/// 温度の逆算の範囲 [K]（E-H01）
+pub const T_MIN: f64 = 200.0;
+pub const T_MAX: f64 = 4000.0;
 
 impl Default for RealGas {
     fn default() -> Self {

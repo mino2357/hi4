@@ -711,11 +711,14 @@ impl Pipe {
             w0 + hh * limit(self.cfg.limiter, s1, s2)
         };
         let f = Prim { rho: ext(0), u: ext(1), p: ext(2), y: c.y };
-        // （試し）外挿した面の p/ρ が，p/ρ そのものを線形に外挿した範囲 [T0, 2T0 − T1] に端の値の 5 % を足した幅を出るなら，端のセルの値を使う
+        // S-02 の手順 3：外挿した面の温度（p/ρ）が，温度そのものを半セル先へ線形に外挿した範囲 [T0, 1.5 T0 − 0.5 T1] に端の値の 5 % を足した幅を出るか，
+        // 6 成分の気体で温度の逆算の範囲を出るなら，端のセルの値を使う（熱い既燃ガスと冷たい空気の境目で，密度と圧力を別々に外挿して温度が跳ねるのを防ぐ）
         let pr = |w: &Prim| w.p / w.rho;
         let (t0, t1) = (pr(&self.cell(i)), pr(&self.cell(i1)));
-        let (lo, hi) = (t0.min(2.0 * t0 - t1) - 0.05 * t0, t0.max(2.0 * t0 - t1) + 0.05 * t0);
-        if f.rho > 0.0 && f.p > 0.0 && pr(&f) >= lo && pr(&f) <= hi {
+        let te = 1.5 * t0 - 0.5 * t1;
+        let (lo, hi) = (t0.min(te) - 0.05 * t0, t0.max(te) + 0.05 * t0);
+        let in_range = |w: &Prim| self.cfg.real.is_none() || (crate::thermo::T_MIN..=crate::thermo::T_MAX).contains(&(w.p / (w.rho * self.rg[i])));
+        if f.rho > 0.0 && f.p > 0.0 && pr(&f) >= lo && pr(&f) <= hi && in_range(&f) {
             c = f;
         }
         if left {

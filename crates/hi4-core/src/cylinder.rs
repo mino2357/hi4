@@ -1122,6 +1122,27 @@ impl Cylinder {
         Some(d(inj.theta_inj).min(d(inj.theta_inj + inj.dtheta_inj)))
     }
 
+    /// 次の燃焼の出来事（点火，種，燃焼の終わり，指標の止め）までの気筒のクランク角 [rad]．ステップをその角度でちょうど切る（出来事の時の状態を
+    /// 気筒ごとの刻みの位置によらず同じにする．S-13 の K-91 の対称のため）．`tol` より近い出来事は越えたものとする．無ければ `None`．
+    pub(crate) fn burn_next(&self, th: f64, tol: f64) -> Option<f64> {
+        let cb = self.cfg.combustion?;
+        let b = &self.burn;
+        let mut ev: [f64; 4] = [f64::NAN; 4];
+        if b.phase != 1 && b.phase != 2 {
+            ev[0] = b.ign_next;
+        }
+        if b.phase == 1 {
+            ev[1] = b.theta_s + b.dtb * (-(1.0 - cb.seed).ln() / cb.a_w).powf(1.0 / (cb.m_w + 1.0)); // x_b = δ になる角度（E-X04 の逆）
+        }
+        if b.phase == 1 || b.phase == 2 {
+            ev[2] = b.theta_e;
+        }
+        if b.ik_active {
+            ev[3] = b.ik_stop;
+        }
+        ev.iter().filter(|x| x.is_finite()).map(|x| x - th).filter(|&d| d > tol).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |m| m.min(d))))
+    }
+
     /// 最近の N_REC サイクルの記録（古い順．S-10 の手順 1）．
     pub fn cycle_series(&self) -> impl Iterator<Item = &CycleRecord> {
         self.series.iter()

@@ -101,11 +101,12 @@ pub struct EtaRef {
     pub surge: Option<usize>,
 }
 
-/// 周期定常の始まり（K-93．S-13 の手順 4）：`x[n][k]` は気筒 n のサイクル k の [IMEP，体積効率]．すべての気筒で，連続する 2 サイクルの
-/// 相対の差がどちらも `eps` 以下になった最初のサイクル k（k ≥ 1）．無ければ `None`．
+/// 周期定常の始まり（K-93．S-13 の手順 4）：`x[n][k]` は気筒 n のサイクル k の [IMEP [Pa]，体積効率]．すべての気筒で，連続する 2 サイクルの
+/// 相対の差がどちらも `eps` 以下になった最初のサイクル k（k ≥ 1）．IMEP は max(|IMEP|, 101.325 kPa) で割る（ほぼ 0 の値で割らない）．無ければ `None`．
 pub fn steady_start(x: &[Vec<[f64; 2]>], eps: f64) -> Option<usize> {
     let n = x.iter().map(|s| s.len()).min()?;
-    (1..n).find(|&k| x.iter().all(|s| (0..2).all(|j| (s[k][j] - s[k - 1][j]).abs() <= eps * s[k][j].abs())))
+    let scale = |j: usize, v: f64| if j == 0 { v.abs().max(101_325.0) } else { v.abs() };
+    (1..n).find(|&k| x.iter().all(|s| (0..2).all(|j| (s[k][j] - s[k - 1][j]).abs() <= eps * scale(j, s[k][j]))))
 }
 
 /// 系の誤り（リリースの作成でも返す）．
@@ -613,6 +614,16 @@ impl System {
                 if let Some(d) = c.inj_next(th - c.cfg.offset, tol) {
                     dt = dt.min(d / en.omega());
                 }
+                // 燃焼の出来事の角度でもちょうど切る
+                if let Some(d) = c.burn_next(th - c.cfg.offset, tol) {
+                    dt = dt.min(d / en.omega());
+                }
+                // 吸気弁の閉じ（サイクルの記録の区切り）でもちょうど切る
+                let iv = &c.cfg.intake;
+                let d = (iv.theta_o + iv.phase.value(en.rpm, en.load) + iv.duration - (th - c.cfg.offset)).rem_euclid(crate::engine::CYCLE);
+                if d > tol {
+                    dt = dt.min(d / en.omega());
+                }
             }
         }
         for i in 0..self.pipes.len() {
@@ -627,7 +638,9 @@ impl System {
         // 燃焼の出来事（点火，燃焼の始まり，終わり．S-09）はステップの初めのクランク角で見る
         for i in 0..self.cyls.len() {
             let th = theta_start - self.cyls[i].cfg.offset;
-            if self.cyls[i].events(th, omega, &self.real).is_err() {
+            // 出来事の角度でちょうど切ったステップでは，丸めで初めの角度がわずかに手前になるので，許す幅を足して見る
+            let tol_ev = self.engine.map(|e| 1e-6 * e.dtheta_max).unwrap_or(0.0);
+            if self.cyls[i].events(th + tol_ev, omega, &self.real).is_err() {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
@@ -807,8 +820,11 @@ impl System {
                 c.acc.rho_tank_t += r * dt;
                 c.acc.t_rec += dt;
             }
-            // サイクルは吸気弁の閉じで区切る（S-10 の手順 1．x_b,IVC，点火，燃焼が 1 つの記録に入る）
-            if iv.lift(a, phi) > 0.0 && iv.lift(b, phi) == 0.0 {
+            // サイクルは吸気弁の閉じで区切る（S-10 の手順 1．x_b,IVC，点火，燃焼が 1 つの記録に入る）．ステップは閉じの角度でちょうど切ってあるので，
+            // 丸めの幅 tol を許して，このステップが閉じの角度を越えたかを見る
+            let tol = 1e-6 * en.dtheta_max;
+            let d_close = (iv.theta_o + phi + iv.duration - a).rem_euclid(CYCLE);
+            if d_close > tol && d_close <= (b - a) + tol {
                 let u = c.q[UU];
                 let du = u - c.acc.u_start;
                 let a = c.acc;
