@@ -4,7 +4,7 @@
 //! $U$ の右辺は $-p\,dV/dt$ ＋ 弁を通る全 enthalpy（＋ 熱）なので，ゾーンの体積の分け方によらず全エネルギーが丸めの範囲で保存する．
 //! 2 ゾーンのとき，共通の圧力 $p$ は状態量から代数的に求める（$S_u$ と $p$ から $T_u$，$U - U_u$ から $T_b$，$V_u + V_b = V$）．
 
-use crate::engine::{Geometry, Valve};
+use crate::engine::{Geometry, Valve, CYCLE};
 use crate::gas::Gas;
 use crate::thermo::{RealGas, ThermoFail, Warm};
 use crate::NY;
@@ -18,6 +18,117 @@ pub struct CylinderConfig {
     pub offset: f64,
     pub intake: Valve,
     pub exhaust: Valve,
+    /// 燃焼（S-09）．`None` なら燃やさない
+    pub combustion: Option<Combustion>,
+    /// 筒内の壁の熱（Woschni．S-09）．`None` なら断熱
+    pub wall: Option<CylinderWall>,
+}
+
+/// 燃焼の設定（S-09 の手順 7．既定は `Combustion::default`）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Combustion {
+    /// 点火時期（圧縮上死点からの角度 [rad]．上死点の前は負）
+    pub ignition: f64,
+    /// Wiebe 関数の定数，期間と着火遅れの定数
+    pub a_w: f64,
+    pub m_w: f64,
+    pub c_b: f64,
+    pub c_d: f64,
+    /// 層流燃焼速度（Metghalchi と Keck．イソオクタン）[m/s]，基準の温度 [K]，圧力 [Pa]
+    pub b_m: f64,
+    pub b_2: f64,
+    pub phi_m: f64,
+    pub t_ref: f64,
+    pub p_ref: f64,
+    /// 種を作る Wiebe の燃えた割合（これに達したステップの初めに，その時点の x_b の大きさの種を作る．S-09 の手順 2．既定 1e-3）
+    pub seed: f64,
+}
+
+impl Default for Combustion {
+    fn default() -> Self {
+        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3 }
+    }
+}
+
+/// 筒内の壁の熱の設定（E-Y01〜E-Y04）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CylinderWall {
+    /// 倍率 $C_h$，壁温 $T_{w,c}$ [K]
+    pub c_h: f64,
+    pub t_w: f64,
+}
+
+impl Default for CylinderWall {
+    fn default() -> Self {
+        CylinderWall { c_h: 1.0, t_w: 450.0 }
+    }
+}
+
+/// E-X07：層流燃焼速度 [m/s]（燃料か空気が無ければ 0）．
+pub fn laminar_speed(c: &Combustion, phi: f64, t_u: f64, p: f64, xb_ivc: f64) -> f64 {
+    stub!();
+    if !(phi > 0.0 && phi.is_finite()) {
+        return 0.0;
+    }
+    let s0 = (c.b_m + c.b_2 * (phi - c.phi_m).powi(2)).max(0.0);
+    s0 * (t_u / c.t_ref).powf(2.18 - 0.8 * (phi - 1.0)) * (p / c.p_ref).powf(-0.16 + 0.22 * (phi - 1.0)) * (1.0 - 2.1 * xb_ivc).max(0.0) // E-X07
+}
+
+/// E-X04：燃えた割合（Wiebe 関数）．
+pub fn wiebe_fraction(c: &Combustion, th: f64, th_s: f64, dtb: f64) -> f64 {
+    if th <= th_s {
+        return 0.0;
+    }
+    1.0 - (-c.a_w * ((th - th_s) / dtb).powf(c.m_w + 1.0)).exp() // E-X04
+}
+
+/// E-X06：燃える速さ [kg/s]（今の未燃部の質量に比例．逆に回る段では 0）．
+pub fn burn_rate(c: &Combustion, m_u: f64, th: f64, th_s: f64, th_e: f64, dtb: f64, omega: f64) -> f64 {
+    stub!();
+    if !(th > th_s && th < th_e) {
+        return 0.0;
+    }
+    m_u * c.a_w * (c.m_w + 1.0) / dtb * ((th - th_s) / dtb).powf(c.m_w) * omega.max(0.0) // E-X06
+}
+
+/// E-Y01〜E-Y04：Woschni の熱伝達率で求めた壁への熱（全体，未燃部，既燃部）[W]．
+/// `motored` は $p_r (V_r/V)^{1.33}$，`closed` は弁がどちらも閉じているか．
+#[allow(clippy::too_many_arguments)]
+pub fn wall_heat(w: &CylinderWall, g: &Geometry, v: f64, p: f64, omega: f64, m_u: f64, t_u: f64, m_b: f64, t_b: f64, refs: (f64, f64, f64), closed: bool) -> (f64, f64, f64) {
+    stub!();
+    let (p_r, v_r, t_r) = refs;
+    let (c1, c2) = if closed { (2.28, 3.24e-3) } else { (6.18, 0.0) };
+    let motored = p_r * (v_r / v).powf(1.33);
+    let wv = c1 * g.stroke * omega.abs() / std::f64::consts::PI + c2 * g.vd() * t_r / (p_r * v_r) * (p - motored).max(0.0);
+    let m = m_u + m_b;
+    let tbar = (m_u * t_u + m_b * t_b) / m;
+    let h = w.c_h * 3.26 * g.bore.powf(-0.2) * (p / 1000.0).powf(0.8) * tbar.powf(-0.55) * wv.powf(0.8); // E-Y01
+    let area = 0.5 * std::f64::consts::PI * g.bore * g.bore + 4.0 * v / g.bore;
+    let q = h * area * (tbar - w.t_w); // E-Y02
+    let qu = h * area * (m_u / m) * (t_u - w.t_w); // E-Y03
+    (q, qu, q - qu) // E-Y04
+}
+
+/// 燃焼の状態（サイクルごと）．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BurnState {
+    /// 0 点火の前，1 点火した（燃焼の始まりの前），2 燃えている，3 終わった（失火を含む）
+    pub phase: u8,
+    /// 次の点火の気筒のクランク角（絶対の値）
+    pub ign_next: f64,
+    pub theta_s: f64,
+    pub theta_e: f64,
+    pub dtb: f64,
+    pub s_l: f64,
+    pub misfire: bool,
+    pub eta_b: f64,
+    /// 燃焼の始まりの 2 ゾーンの圧力の反復の回数，混ぜたときの保存の残差（質量，内部エネルギー）
+    pub start_iters: u32,
+    pub merge_residual: (f64, f64),
+    /// 未燃部が 1200 K を超えた（S-09 の手順 9）
+    pub hot_unburned: bool,
+    /// 2 ゾーンの間の，RK のすべての段の状態での既燃部の温度の最大（S-09 のテスト 8．種の直後の跳ねを見る）
+    pub t_b_max: f64,
 }
 
 /// 既燃部の初めの状態（テストで初めから 2 ゾーンを置くとき）．
@@ -89,6 +200,13 @@ pub struct CycleRecord {
     pub xb_ivc: f64,
     /// 吸気弁から入った質量（正味）
     pub m_intake: f64,
+    /// 燃焼（S-09）：燃える割合 η_b（E-X03），燃焼の始まりと終わりの気筒のクランク角，点火の時点の層流燃焼速度，失火か，最高圧力
+    pub eta_b: f64,
+    pub theta_s: f64,
+    pub theta_e: f64,
+    pub s_l: f64,
+    pub misfire: bool,
+    pub p_max: f64,
 }
 
 /// 積算（段の重みで）．
@@ -101,6 +219,13 @@ pub(crate) struct Acc {
     pub cycle: i64,
     pub m_ivc: f64,
     pub xb_ivc: f64,
+    pub q_wall: f64,
+    pub p_max: f64,
+    pub eta_b: f64,
+    pub s_l: f64,
+    pub misfire: bool,
+    pub theta_s: f64,
+    pub theta_e: f64,
 }
 
 pub struct Cylinder {
@@ -113,9 +238,18 @@ pub struct Cylinder {
     pub(crate) acc0: Acc,
     pub(crate) last: Option<CycleRecord>,
     pub(crate) last0: Option<CycleRecord>,
-    /// 仕事 $\int p\,dV$ の積算（作ってから．段の重みで），ステップの初めの値
+    /// 仕事 $\int p\,dV$ と壁への熱の積算（作ってから．段の重みで），ステップの初めの値
     pub(crate) work_sum: f64,
     pub(crate) work_sum0: f64,
+    pub(crate) heat_sum: f64,
+    pub(crate) heat_sum0: f64,
+    /// 燃焼の状態とステップの初めの値，Woschni の基準（吸気弁が閉じた時点の p，V，T）
+    pub(crate) burn: BurnState,
+    pub(crate) burn0: BurnState,
+    pub(crate) wref: (f64, f64, f64),
+    /// 燃焼で移る CO と NO の変化（$\hat Y$ の分）の，このステップの積算 [kg]
+    pub(crate) made: [f64; 2],
+    warm_eq: Warm,
     /// ステップの初めの状態量（途中で止めたときに戻す．段の中で 1 ゾーンに混ぜると q0 も変わるので別に持つ）
     pub(crate) saved: [f64; NQC],
     pub(crate) saved_st: CylinderState,
@@ -133,7 +267,7 @@ impl Cylinder {
     pub fn new(cfg: CylinderConfig, init: &CylinderInit, th_n: f64, gas: &Gas, real: &Option<RealGas>) -> Result<Self, ThermoFail> {
         stub!();
         let v = cfg.geom.volume(th_n);
-        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, work_sum: 0.0, work_sum0: 0.0, saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default() };
+        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default() };
         // 圧力と温度からの密度，比内部エネルギー，比エントロピー
         let state = |t: f64, y: &[f64; NY], w: &mut Warm| -> Result<(f64, f64, f64), ThermoFail> {
             match real {
@@ -179,6 +313,12 @@ impl Cylinder {
         c.st.t_u = init.t;
         c.st.p = init.p;
         c.st.t_b = init.burned.map(|b| b.t).unwrap_or(0.0);
+        c.wref = (init.p, v, init.t);
+        if let Some(cb) = c.cfg.combustion {
+            // 次の点火：圧縮上死点（θ_n = 4πk）からの角度
+            let k = ((th_n - cb.ignition) / CYCLE).floor() + 1.0;
+            c.burn.ign_next = k * CYCLE + cb.ignition;
+        }
         Ok(c)
     }
 
@@ -249,7 +389,9 @@ impl Cylinder {
         Ok(())
     }
 
-    /// 2 ゾーン：$p$ の 1 変数の方程式 $F(p) = p_b(p) - p = 0$ を挟み込みの割線法で解く．$F$ は $p$ について減る．
+    /// 2 ゾーン：既燃部の体積の割合の対数 $z = \ln(V_b/V)$ についての 1 変数の方程式 $F(z) = p_b - p_u = 0$ を挟み込みの割線法で解く．
+    /// $V_b$ を決めると $V_u = V - V_b$，未燃部は $S_u$ と $\rho_u$ から温度（密度一定の Newton 法），$U_b = U - U_u$ から既燃部の温度が決まる．
+    /// $F$ は $z$ について減る（既燃部が小さい燃焼の始まりでも，圧力を未知数にしたときのように急にならない）．
     fn two_zone(&mut self, st: &mut CylinderState, gas: &Gas, real: &Option<RealGas>) -> Result<(), ThermoFail> {
         let (mu, mb, u, su) = (self.q[MU], self.q[MB], self.q[UU], self.q[SU]);
         let yu: [f64; NY] = std::array::from_fn(|k| self.q[YU + k] / mu);
@@ -258,70 +400,68 @@ impl Cylinder {
         let v = st.v;
         let (mut wu, mut wb) = (self.warm_u, self.warm_b);
         let (tu0, tb0) = (self.st.t_u, self.st.t_b);
-        // ある p での (F, T_u, ρ_u, e_u, T_b, ρ_b)．V_b ≤ 0 なら F = +∞（p を上げる），T_b が区間の外なら F = −∞（p を下げる）
-        let mut eval = |p: f64| -> (f64, [f64; 5]) {
-            // 未燃部：s_u(T_u, ρ_u) = S_u/m_u，ρ_u = p/(R_u T_u)
+        // ある z での (F, [T_u, ρ_u, e_u, T_b, ρ_b, p_u])．未燃部の温度が求まらないか，既燃部の温度が下の端を下回れば F = −∞（z を下げる）
+        let mut eval = |z: f64| -> (f64, [f64; 6]) {
+            let vb = v * z.exp();
+            let vu = v - vb;
+            if vu <= 0.0 {
+                return (f64::NEG_INFINITY, [0.0; 6]);
+            }
+            let rhou = mu / vu;
+            // 未燃部：s_u(T_u, ρ_u) = S_u/m_u（密度一定．ds/dT = c_v/T）
             let zu = match real {
                 None => {
-                    let cp = gas.cp();
-                    let t = ((s_target + gas.r * (p / gas.r).ln()) / cp).exp();
-                    Some((t, p / (gas.r * t), gas.cv() * t))
+                    let t = ((s_target + gas.r * rhou.ln()) / gas.cv()).exp();
+                    Some((t, gas.cv() * t, gas.r))
                 }
                 Some(rg) => {
                     let mut t = tu0.max(250.0);
                     let mut out = None;
+                    let mut last = (f64::INFINITY, 0.0, 0.0, 0.0);
                     for _ in 0..60 {
-                        let mut rho = p / (rg.r_air() * t);
-                        let mut pr = None;
-                        for _ in 0..6 {
-                            match rg.props(t, rho, &yu, &mut wu) {
-                                Ok(x) => {
-                                    rho = p / (x.r * t);
-                                    pr = Some(x);
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        let Some(pr) = pr else { break };
-                        let Ok(s) = rg.entropy(t, rho, &yu, &mut wu) else { break };
-                        let dt = (s - s_target) / ((pr.cv + pr.r) / t);
+                        let (Ok(pr), Ok(sv)) = (rg.props(t, rhou, &yu, &mut wu), rg.entropy(t, rhou, &yu, &mut wu)) else { break }; // E-R07（未燃部は拘束した平衡）
+                        let dt = (sv - s_target) / (pr.cv / t);
                         let tn = (t - dt).clamp(200.0, 4000.0);
-                        if (tn - t).abs() <= 1e-13 * t {
-                            out = Some((t, rho, pr.e));
+                        // 止める条件：一歩が温度の 1e-12（比エントロピーの値の丸めの雑音で，それより小さくはならない）
+                        if (tn - t).abs() <= 1e-12 * t {
+                            out = Some((t, pr.e, pr.r));
                             break;
                         }
+                        last = ((tn - t).abs() / t, t, pr.e, pr.r);
                         t = tn;
+                    }
+                    if out.is_none() && last.0 <= 1e-9 {
+                        out = Some((last.1, last.2, last.3));
                     }
                     out
                 }
             };
-            let Some((tu, rhou, eu)) = zu else { return (f64::NEG_INFINITY, [0.0; 5]) };
-            let vb = v - mu / rhou;
-            if vb <= 0.0 {
-                return (f64::INFINITY, [0.0; 5]);
-            }
+            let Some((tu, eu, ru)) = zu else { return (f64::NEG_INFINITY, [0.0; 6]) };
+            let pu = rhou * ru * tu;
             let rhob = mb / vb;
             let eb = (u - mu * eu) / mb;
             let (tb, rb) = match real {
                 None => (gas.temperature(eb), gas.r),
                 Some(rg) => match rg.temperature(rhob, eb, &yb, tb0, &mut wb) {
+                    // E-R08（既燃部は拘束した平衡．CO と NO は運ぶ値）
                     Ok((t, pr)) => (t, pr.r),
-                    Err(_) => return (f64::NEG_INFINITY, [0.0; 5]),
+                    Err(_) => return (f64::NEG_INFINITY, [0.0; 6]),
                 },
             };
             if tb.is_nan() || tb <= 0.0 {
-                return (f64::NEG_INFINITY, [0.0; 5]);
+                return (f64::NEG_INFINITY, [0.0; 6]);
             }
-            (rhob * rb * tb - p, [tu, rhou, eu, tb, rhob])
+            (rhob * rb * tb - pu, [tu, rhou, eu, tb, rhob, pu])
         };
-        // 区間を作る（前の段の p から）
-        let p0 = if self.st.p > 0.0 { self.st.p } else { 1e5 };
-        let (mut lo, mut hi) = (p0, p0);
+        // 区間を作る（前の段の V_b/V から．無ければ質量の割合から）
+        let z0 = if self.st.v_b > 0.0 && self.st.v_b < v { (self.st.v_b / v).ln() } else { (mb / (mu + mb)).ln() };
+        let (mut lo, mut hi) = (z0, z0);
         let (mut flo, mut xlo) = eval(lo);
         let (mut fhi, mut xhi) = (flo, xlo);
         let mut n = 0;
+        // F(lo) > 0（V_b が小さすぎる側），F(hi) < 0
         while flo <= 0.0 {
-            lo /= 1.3;
+            lo -= 1.0;
             (flo, xlo) = eval(lo);
             n += 1;
             if n > 80 {
@@ -329,7 +469,7 @@ impl Cylinder {
             }
         }
         while fhi >= 0.0 {
-            hi *= 1.3;
+            hi = (hi + 0.5).min(-1e-12);
             (fhi, xhi) = eval(hi);
             n += 1;
             if n > 160 {
@@ -339,43 +479,48 @@ impl Cylinder {
         let (mut fl, mut fh) = (flo, fhi);
         let mut side = 0;
         let mut it = 0u32;
-        let (p, x) = loop {
+        let tol = 1e-13_f64.max(1e-15 * (mu + mb) / mb);
+        let (_, x) = loop {
             it += 1;
-            if flo.is_finite() && flo.abs() <= 1e-13 * lo {
+            // 止める条件：圧力の差が圧力の tol 以下（既燃部が小さいときは V_b = V − V_u の桁落ちの分だけ緩める．S-09 の手順 2 の 3），または z の区間が 1e-13
+            if flo.is_finite() && flo.abs() <= tol * xlo[5] {
                 break (lo, xlo);
             }
-            if fhi.is_finite() && fhi.abs() <= 1e-13 * hi {
+            if fhi.is_finite() && fhi.abs() <= tol * xhi[5] {
                 break (hi, xhi);
             }
-            if hi - lo <= 1e-14 * hi {
-                break if flo.abs() < fhi.abs() { (lo, xlo) } else { (hi, xhi) };
+            if hi - lo <= 1e-13 {
+                if !flo.is_finite() && !fhi.is_finite() {
+                    return Err(ThermoFail::OutOfRange);
+                }
+                break if flo.is_finite() && (!fhi.is_finite() || flo.abs() < fhi.abs()) { (lo, xlo) } else { (hi, xhi) };
             }
             if it > 200 {
                 return Err(ThermoFail::OutOfRange);
             }
-            let mut p = if fl.is_finite() && fh.is_finite() { (lo * fh - hi * fl) / (fh - fl) } else { 0.5 * (lo + hi) };
-            if !(p > lo && p < hi) {
-                p = 0.5 * (lo + hi);
+            let mut z = if fl.is_finite() && fh.is_finite() { (lo * fh - hi * fl) / (fh - fl) } else { 0.5 * (lo + hi) };
+            if !(z > lo && z < hi) {
+                z = 0.5 * (lo + hi);
             }
-            let (f, xx) = eval(p);
+            let (f, xx) = eval(z);
             if f > 0.0 {
-                (lo, flo, xlo, fl) = (p, f, xx, f);
+                (lo, flo, xlo, fl) = (z, f, xx, f);
                 if side == 1 {
                     fh *= 0.5;
                 }
                 side = 1;
             } else {
-                (hi, fhi, xhi, fh) = (p, f, xx, f);
+                (hi, fhi, xhi, fh) = (z, f, xx, f);
                 if side == -1 {
                     fl *= 0.5;
                 }
                 side = -1;
             }
         };
-        let [tu, rhou, eu, tb, rhob] = x;
+        let [tu, rhou, eu, tb, rhob, pu] = x;
         self.warm_u = wu;
         self.warm_b = wb;
-        st.p = p; // E-Z07
+        st.p = pu; // E-Z07（2 つのゾーンの圧力の差は止める条件の大きさ）
         st.t_u = tu;
         st.rho_u = rhou;
         st.v_u = mu / rhou; // E-Z08
@@ -383,7 +528,7 @@ impl Cylinder {
         st.y_u = yu;
         st.t_b = tb;
         st.v_b = mb / rhob; // E-Z09
-        st.h = eu + p / rhou; // E-Z12
+        st.h = eu + pu / rhou; // E-Z12
         let (gamma, r) = match real {
             None => (gas.gamma, gas.r),
             Some(rg) => {
@@ -395,6 +540,156 @@ impl Cylinder {
         st.r = r;
         st.iters = it;
         Ok(())
+    }
+
+    /// 燃焼の出来事（S-09 の手順 1，2，4）：ステップの初めの気筒のクランク角 `th` で，点火，燃焼の始まり（種），燃焼の終わり（混ぜる）．
+    pub(crate) fn events(&mut self, th: f64, omega: f64, real: &Option<RealGas>) -> Result<(), ThermoFail> {
+        let Some(cb) = self.cfg.combustion else { return Ok(()) };
+        let Some(rg) = real.as_ref() else { return Err(ThermoFail::OutOfRange) };
+        // 燃焼の終わり（燃えている間に θ_e を越えたか，弁が開いて混ぜてあった）
+        if self.burn.phase == 2 && (th >= self.burn.theta_e || !self.st.two) {
+            let before = self.totals();
+            self.merge();
+            let after = self.totals();
+            self.burn.merge_residual = (after.0 - before.0, after.1 - before.1);
+            self.burn.eta_b = wiebe_fraction(&cb, th.min(self.burn.theta_e), self.burn.theta_s, self.burn.dtb); // E-X03
+            self.burn.phase = 3;
+            self.acc.eta_b = self.burn.eta_b;
+        }
+        // 点火
+        if self.burn.phase != 1 && self.burn.phase != 2 && th >= self.burn.ign_next {
+            let ign = self.burn.ign_next;
+            self.burn.ign_next += CYCLE;
+            let st = self.st;
+            let y = st.y_u;
+            let phi = if y[0] > 0.0 { rg.af_st() * y[1] / y[0] } else { 0.0 };
+            let s_l = laminar_speed(&cb, phi, st.t_u, st.p, self.acc.xb_ivc);
+            self.burn.s_l = s_l;
+            self.acc.s_l = s_l;
+            if s_l <= 0.0 || omega <= 0.0 || self.st.two {
+                // 失火：G，着火遅れ，期間を計算しない（S-09 の手順 1）
+                self.burn.phase = 3;
+                self.burn.misfire = true;
+                self.burn.eta_b = 0.0;
+                self.acc.misfire = true;
+                self.acc.eta_b = 0.0;
+            } else {
+                let g = &self.cfg.geom;
+                let cm = g.stroke * omega / std::f64::consts::PI;
+                let nu = rg.viscosity(st.t_u) / st.rho_u; // E-F06
+                let gg = cm * nu / (g.bore * s_l * s_l); // E-X08
+                let dtd = cb.c_d * gg.cbrt(); // E-X09
+                let dtb = cb.c_b * gg.cbrt(); // E-X02
+                let theta_s = ign + dtd; // E-X01
+                let ev = &self.cfg.exhaust;
+                let o = ev.theta_o; // 位相は点火の時点で一定とみなす（排気弁の開きの角度）
+                let evo = ign + (o - ign).rem_euclid(CYCLE);
+                self.burn.theta_s = theta_s;
+                self.burn.dtb = dtb;
+                self.burn.theta_e = (theta_s + dtb).min(evo); // E-X03
+                self.burn.phase = 1;
+                self.burn.misfire = false;
+                self.acc.misfire = false;
+                self.acc.theta_s = theta_s;
+                self.acc.theta_e = self.burn.theta_e;
+            }
+        }
+        // 燃焼の始まり：Wiebe の燃えた割合が種の大きさに達したら，その時点の x_b の大きさの種を作って 2 ゾーンにする（S-09 の手順 2）
+        let xb_now = if self.burn.phase == 1 { wiebe_fraction(&cb, th.min(self.burn.theta_e), self.burn.theta_s, self.burn.dtb) } else { 0.0 };
+        if self.burn.phase == 1 && th >= self.burn.theta_s && (xb_now >= cb.seed || th >= self.burn.theta_e) {
+            let st = self.st;
+            let m = self.q[MU];
+            let s = rg.entropy(st.t_u, st.rho_u, &st.y_u, &mut self.warm_u)?;
+            let yhat = hat_y(rg, &st.y_u, st.y_u[4]); // 種の CO は未燃部の値
+            let eps = xb_now.clamp(cb.seed, 0.5);
+            for k in 0..NY {
+                self.q[YU + k] *= 1.0 - eps;
+                self.q[YB + k] = eps * m * yhat[k]; // E-Z06
+            }
+            self.made[0] += eps * m * (yhat[4] - st.y_u[4]);
+            self.q[MU] = (1.0 - eps) * m;
+            self.q[MB] = eps * m;
+            self.q[SU] = (1.0 - eps) * m * s;
+            // E-Z11：U を変えないので，既燃部の比 enthalpy は 2 ゾーンの方程式から h_u + O(ε) になる
+            self.st.two = true;
+            self.st.t_b = 0.0;
+            self.burn.phase = 2;
+            self.state(th, omega, &crate::gas::Gas::air(), real)?;
+            self.burn.start_iters = self.st.iters;
+        }
+        Ok(())
+    }
+
+    /// 段の源の項（S-09 の手順 3，6）：壁の熱（E-Y01〜E-Y04）と，燃える速さ（E-X06，E-Z01，E-Z02，E-Z05，E-Z06）．
+    pub(crate) fn sources(&mut self, th: f64, omega: f64, wgt: f64, dt: f64, real: &Option<RealGas>, closed: bool) -> Result<(), ThermoFail> {
+        let st = self.st;
+        if st.t_u > 1200.0 && self.burn.phase == 2 {
+            self.burn.hot_unburned = true;
+        }
+        if st.two {
+            self.burn.t_b_max = self.burn.t_b_max.max(st.t_b);
+        }
+        self.acc.p_max = self.acc.p_max.max(st.p);
+        if let Some(w) = self.cfg.wall {
+            let (mu, mb) = if st.two { (self.q[MU], self.q[MB]) } else { (self.q[MU], 0.0) };
+            let (q, qu, _) = wall_heat(&w, &self.cfg.geom, st.v, st.p, omega, mu, st.t_u, mb, st.t_b, self.wref, closed);
+            self.k[UU] -= q;
+            if st.two {
+                self.k[SU] -= qu / st.t_u; // E-Y03 による未燃部のエントロピー
+            }
+            self.acc.q_wall += wgt * dt * q;
+            self.heat_sum += wgt * dt * q;
+        }
+        let (Some(cb), Some(rg)) = (self.cfg.combustion, real.as_ref()) else { return Ok(()) };
+        if self.burn.phase == 2 && st.two {
+            let r = burn_rate(&cb, self.q[MU], th, self.burn.theta_s, self.burn.theta_e, self.burn.dtb, omega);
+            if r > 0.0 {
+                // 移る質量の CO は既燃部の拘束しない平衡の値（E-R09），NO は未燃部の値
+                let mb = self.q[MB];
+                let yb: [f64; NY] = std::array::from_fn(|k| self.q[YB + k] / mb);
+                let n = rg.equilibrium(st.t_b, mb / st.v_b, &yb, &mut self.warm_eq)?; // E-R09
+                let y_co_e = n[crate::thermo::CO] * crate::thermo::molar_mass(crate::thermo::CO);
+                let yhat = hat_y(rg, &st.y_u, y_co_e);
+                let su = self.q[SU] / self.q[MU];
+                self.k[MU] -= r; // E-Z01
+                self.k[MB] += r; // E-Z02
+                for k in 0..NY {
+                    self.k[YU + k] -= r * st.y_u[k]; // E-Z05
+                    self.k[YB + k] += r * yhat[k]; // E-Z06
+                }
+                self.k[SU] -= r * su;
+                self.made[0] += wgt * dt * r * (yhat[4] - st.y_u[4]);
+            }
+        }
+        Ok(())
+    }
+
+    /// 既燃部（1 ゾーンなら燃焼の後の筒内）の CO と NO を進める（S-09 の手順 5．E-R10）．変化の質量 [kg] を返す．
+    pub(crate) fn react(&mut self, dt: f64, rg: &RealGas) -> Result<[f64; 2], ThermoFail> {
+        let st = self.st;
+        let (base, m, t, rho) = if st.two {
+            let mb = self.q[MB];
+            (YB, mb, st.t_b, mb / st.v_b)
+        } else if self.burn.phase == 3 && self.cfg.combustion.is_some() {
+            (YU, self.q[MU], st.t_u, st.rho_u)
+        } else {
+            return Ok([0.0; 2]);
+        };
+        let mut y: [f64; NY] = std::array::from_fn(|k| self.q[base + k] / m);
+        let (co0, no0) = (self.q[base + 4], self.q[base + 5]);
+        crate::chem::react(rg, t, rho, &mut y, dt, &mut self.warm_eq)?; // E-R10
+        self.q[base + 4] = m * y[4];
+        self.q[base + 5] = m * y[5];
+        Ok([self.q[base + 4] - co0, self.q[base + 5] - no0])
+    }
+
+    /// 燃焼の状態．
+    pub fn burn_state(&self) -> BurnState {
+        self.burn
+    }
+    /// 作ってからの壁への熱 [J]（段の重みで積算）．
+    pub fn heat_total(&self) -> f64 {
+        self.heat_sum
     }
 
     /// 既燃部の比エントロピー（テストで等エントロピーを確かめる）．2 ゾーンでなければ NaN．
@@ -430,4 +725,24 @@ impl Cylinder {
     pub fn last_cycle(&self) -> Option<CycleRecord> {
         self.last
     }
+}
+
+/// E-Z06，E-Z14：未燃部から既燃部へ移る質量の組成 $\hat Y$．空気は既燃ガスの空気由来に，燃料の蒸気は $b_O \ge b_C$ を満たす分まで既燃ガスの燃料由来になる．CO は `y_co`，NO は未燃部の値．
+pub fn hat_y(rg: &RealGas, y_u: &[f64; NY], y_co: f64) -> [f64; NY] {
+    let (ya, yf, yba, ybf) = (y_u[0].max(0.0), y_u[1].max(0.0), y_u[2].max(0.0), y_u[3].max(0.0));
+    let ok = |y: f64| {
+        let (b, _, _, _) = rg.elements(&[0.0, 0.0, ya + yba, ybf + y, 0.0, 0.0]);
+        b[2] >= b[0]
+    };
+    let yc = if ok(yf) {
+        yf
+    } else {
+        let (mut lo, mut hi) = (0.0, yf);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if ok(mid) { lo = mid } else { hi = mid }
+        }
+        lo
+    }; // E-Z14
+    [0.0, yf - yc, ya + yba, ybf + yc, y_co, y_u[5]] // E-Z06
 }
