@@ -74,11 +74,128 @@ pub struct Combustion {
     pub seed: f64,
     /// 層流燃焼速度の固定の値 [m/s]（S-10 の手順 4．`None` なら E-X07．0 はそのサイクルを失火にする）
     pub s_l_fixed: Option<f64>,
+    /// 燃料のオクタン価（既定 95），自着火の遅れの倍率 $C_{ig}$（既定 1）（S-12 の手順 7）
+    pub octane: f64,
+    pub c_ig: f64,
+    /// 点火時期の制御（S-12 の手順 4〜6）．`None` なら `ignition` に固定
+    pub control: Option<IgnitionControl>,
+}
+
+/// 点火時期の制御の設定（S-12 の手順 4〜7．角度は圧縮上死点からの角度 [rad]．上死点の前は負）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IgnitionControl {
+    /// 燃えた割合 50 % の目標の角度（MBT．既定 上死点後 8°），点火時期が合ったとみなす幅 δθ_ign（既定 0.5°）
+    pub theta50: f64,
+    pub dth: f64,
+    /// 区間を開く刻み（遅角 2°，進角 1°），余裕の判定（I_K,e が 0.5 より小さいサイクルが 3 つ続く）
+    pub d_ret: f64,
+    pub d_adv: f64,
+    pub margin: f64,
+    pub n_margin: u32,
+    /// 点火時期の上下限（既定 上死点前 40°，上死点後 20°）
+    pub th_min: f64,
+    pub th_max: f64,
+}
+
+impl Default for IgnitionControl {
+    fn default() -> Self {
+        let d = |x: f64| x.to_radians();
+        IgnitionControl { theta50: d(8.0), dth: d(0.5), d_ret: d(2.0), d_adv: d(1.0), margin: 0.5, n_margin: 3, th_min: d(-40.0), th_max: d(20.0) }
+    }
+}
+
+/// 点火時期の制御の状態（S-12 の手順 4，5）：MBT の推定，ノックした時期の最も遅いもの θ_K とノックしなかった時期の最も進んだもの θ_S（角度と ln I_K,e），余裕の続いた数．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IgnState {
+    pub mbt: Option<f64>,
+    pub k: Option<(f64, f64)>,
+    pub s: Option<(f64, f64)>,
+    pub n_small: u32,
+    /// ノックの区間を進角の側へ開いた後か（そのときだけ θ_S から進角の刻みずつ MBT へ戻る．一度もノックしていなければ MBT へ直に行く）
+    pub advancing: bool,
+}
+
+/// 1 サイクルの観測（S-12 の手順 3）：今の指令，実際の点火時期，燃えた割合 50 % の角度（届かなければ None），燃焼の終わりの指標，燃えたか（失火でも遅れでもない）．
+#[derive(Clone, Copy, Debug)]
+pub struct KnockObs {
+    pub cmd: f64,
+    pub theta_ign: f64,
+    pub theta_50: Option<f64>,
+    pub ik_e: f64,
+    pub burned: bool,
+}
+
+/// E-Q03：次のサイクルの点火時期（MBT とノックの限界のうち遅い方）．状態 `st` を更新し，上下限の中の値を返す（NaN を返さない）．
+pub fn ignition_update(c: &IgnitionControl, st: &mut IgnState, o: &KnockObs) -> f64 {
+    // 燃えたサイクルで，50 % に届き，値が有限のときだけ更新する（S-12 の手順 4 の 3）
+    if let (true, Some(t50)) = (o.burned && o.ik_e.is_finite() && o.ik_e >= 0.0 && o.theta_ign.is_finite(), o.theta_50.filter(|x| x.is_finite())) {
+        st.mbt = Some((o.theta_ign + (c.theta50 - t50)).clamp(c.th_min, c.th_max));
+        let (th, l) = (o.theta_ign, o.ik_e.max(1e-300).ln());
+        if o.ik_e >= 1.0 {
+            // ノックした：ノックしないはずの端より遅ければ，その端を捨てる（区間を作り直す）
+            if st.s.is_some_and(|(s, _)| th >= s) {
+                st.s = None;
+            }
+            st.k = Some(match st.k { Some((k, lk)) if k > th => (k, lk), _ => (th, l) });
+            st.n_small = 0;
+        } else {
+            if st.k.is_some_and(|(k, _)| th <= k) {
+                // 食い違い（ノックしたはずの時期でしない）：その端を捨て，進角の側へは刻みずつ戻る
+                st.k = None;
+                st.advancing = true;
+            }
+            st.s = Some(match st.s { Some((s, ls)) if s < th => (s, ls), _ => (th, l) });
+            st.n_small = if o.ik_e < c.margin { st.n_small + 1 } else { 0 };
+            // 収束の後に余裕が続いたら，進角の側へ区間を開く（S-12 の手順 5 の 5 の 2）
+            if let (Some((k, _)), Some((s, _))) = (st.k, st.s) {
+                if s - k <= c.dth && st.n_small >= c.n_margin {
+                    st.k = None;
+                    st.n_small = 0;
+                    st.advancing = true;
+                }
+            }
+        }
+    }
+    let cmd0 = if o.cmd.is_finite() { o.cmd } else { 0.0 };
+    let mbt = st.mbt.unwrap_or(cmd0);
+    // ノックの限界の候補
+    let kl = match (st.k, st.s) {
+        (None, None) => None,
+        // ノックの区間を進角の側へ開いた後：ノックしなかった時期から進角の刻みずつ MBT へ．一度もノックしていなければ MBT（探索に入らない）
+        (None, Some((s, _))) if st.advancing => Some(s - c.d_adv),
+        (None, Some(_)) => None,
+        // ノックしかしていない：遅角の側へ開く
+        (Some((k, _)), None) => Some(k + c.d_ret),
+        (Some((k, lk)), Some((s, ls))) => {
+            if s - k <= c.dth {
+                Some(s)
+            } else {
+                // ln I_K,e の割線（区間の端の 1 割より内側．出れば二分）
+                let x = k + lk * (s - k) / (lk - ls);
+                let (a, b) = (k + 0.1 * (s - k), s - 0.1 * (s - k));
+                Some(if x.is_finite() { x.clamp(a, b) } else { 0.5 * (k + s) })
+            }
+        }
+    };
+    let cmd = match kl {
+        None => mbt,
+        Some(x) => mbt.max(x), // E-Q03：遅い方
+    };
+    if st.k.is_some() || cmd <= mbt {
+        // ノックの区間ができたか，MBT に戻った
+        st.advancing = false;
+    }
+    cmd.clamp(c.th_min, c.th_max)
+}
+
+/// E-Q01：自着火の遅れ [s]（Douaud と Eyzat．p は Pa，T_u は K）．
+pub fn ignition_delay(c: &Combustion, p: f64, t_u: f64) -> f64 {
+    c.c_ig * 17.68e-3 * (c.octane / 100.0).powf(3.402) * (p / 101_325.0).powf(-1.7) * (3800.0 / t_u).exp() // E-Q01
 }
 
 impl Default for Combustion {
     fn default() -> Self {
-        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3, s_l_fixed: None }
+        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3, s_l_fixed: None, octane: 95.0, c_ig: 1.0, control: None }
     }
 }
 
@@ -163,6 +280,13 @@ pub struct BurnState {
     pub t_b_max: f64,
     /// 着火遅れが燃焼の終わり（排気弁の開き）を越えて燃えなかった（S-10 の手順 3．失火とは別）
     pub late: bool,
+    /// 点火の基準（次の点火のサイクルの圧縮上死点の絶対の角度）と，今の点火時期の指令（S-12 の手順 6）
+    pub ign_base: f64,
+    pub ign_cmd: f64,
+    /// ノックの指標を積分しているか，止める角度（絶対の値．無ければ NaN），点火時期の制御の状態（S-12）
+    pub ik_active: bool,
+    pub ik_stop: f64,
+    pub ign: IgnState,
 }
 
 /// 既燃部の初めの状態（テストで初めから 2 ゾーンを置くとき）．
@@ -184,7 +308,7 @@ pub struct CylinderInit {
 }
 
 /// 状態量の並び：0 未燃部の質量，1 既燃部の質量，2 全内部エネルギー，3 未燃部のエントロピー，4.. 未燃部の成分の質量，4 + NY.. 既燃部の成分の質量，4 + 2NY 液体の燃料の質量．
-pub(crate) const NQC: usize = 5 + 2 * NY;
+pub(crate) const NQC: usize = 6 + 2 * NY;
 pub(crate) const MU: usize = 0;
 pub(crate) const MB: usize = 1;
 pub(crate) const UU: usize = 2;
@@ -193,6 +317,8 @@ pub(crate) const YU: usize = 4;
 pub(crate) const YB: usize = 4 + NY;
 /// 筒内の液体の燃料の質量（S-11 の手順 3．E-I01）
 pub(crate) const FL: usize = 4 + 2 * NY;
+/// ノックの指標 $I_K$（S-12 の手順 1．E-Q02）
+pub(crate) const IK: usize = 5 + 2 * NY;
 
 /// 気筒の原始の量（その段の値）．
 #[derive(Clone, Copy, Debug, Default)]
@@ -261,6 +387,14 @@ pub struct CycleRecord {
     pub backflow_in: f64,
     /// サイクルの終わり（吸気弁が閉じた時点）の筒内の温度 [K]
     pub t_ivc: f64,
+    /// ノック（S-12 の手順 3）：点火時期（上死点からの角度），燃焼の終わりの指標 I_K,e，ノックか，I_K が 1 に達した気筒のクランク角（無ければ NaN），
+    /// 燃えた割合 50 % の角度（上死点から．届かなければ None），最も遅い点火時期でもノックした（限界で消えない）
+    pub theta_ign: f64,
+    pub ik_e: f64,
+    pub knock: bool,
+    pub ik_onset: f64,
+    pub theta_50: Option<f64>,
+    pub knock_stuck: bool,
 }
 
 /// サイクルの系列の分類（S-10 の手順 2．K-79）．
@@ -322,12 +456,16 @@ pub(crate) struct Acc {
     pub ex_air: f64,
     pub phi_c: f64,
     pub back_in: f64,
+    pub theta_ign: f64,
+    pub ik_e: f64,
+    pub ik_onset: f64,
+    pub theta_50: Option<f64>,
 }
 
 impl Acc {
-    /// 新しいサイクルの初めの値（噴射の角度は無し）．
+    /// 新しいサイクルの初めの値（噴射の角度，点火時期，指標は無し）．
     pub(crate) fn start(u: f64, cycle: i64, m_ivc: f64, xb_ivc: f64) -> Self {
-        Acc { u_start: u, cycle, m_ivc, xb_ivc, inj_s: f64::NAN, inj_e: f64::NAN, ..Default::default() }
+        Acc { u_start: u, cycle, m_ivc, xb_ivc, inj_s: f64::NAN, inj_e: f64::NAN, theta_ign: f64::NAN, ik_e: f64::NAN, ik_onset: f64::NAN, ..Default::default() }
     }
 }
 
@@ -432,7 +570,12 @@ impl Cylinder {
         if let Some(cb) = c.cfg.combustion {
             // 次の点火：圧縮上死点（θ_n = 4πk）からの角度
             let k = ((th_n - cb.ignition) / CYCLE).floor() + 1.0;
+            c.burn.ign_base = k * CYCLE;
+            c.burn.ign_cmd = cb.ignition;
             c.burn.ign_next = k * CYCLE + cb.ignition;
+            // 指標は始めから積分する（弁が閉じた状態で始めた気筒．最初の吸気弁の閉じで 0 に戻す）
+            c.burn.ik_active = true;
+            c.burn.ik_stop = f64::NAN;
         }
         Ok(c)
     }
@@ -671,10 +814,27 @@ impl Cylinder {
             self.burn.phase = 3;
             self.acc.eta_b = self.burn.eta_b;
         }
+        // ノックの指標（S-12 の手順 1，3）：1 に達した角度と，燃焼の終わり（失火は排気弁の開き）で止める
+        if self.burn.ik_active {
+            if self.q[IK] >= 1.0 && self.acc.ik_onset.is_nan() {
+                self.acc.ik_onset = th;
+            }
+            if th >= self.burn.ik_stop {
+                self.acc.ik_e = self.q[IK];
+                self.burn.ik_active = false;
+                self.burn.ik_stop = f64::NAN;
+            }
+        }
         // 点火
         if self.burn.phase != 1 && self.burn.phase != 2 && th >= self.burn.ign_next {
             let ign = self.burn.ign_next;
-            self.burn.ign_next += CYCLE;
+            let base = self.burn.ign_base;
+            self.acc.theta_ign = ign - base;
+            self.burn.ign_base += CYCLE;
+            self.burn.ign_next = self.burn.ign_base + self.burn.ign_cmd;
+            let evo = ign + (self.cfg.exhaust.theta_o - ign).rem_euclid(CYCLE);
+            // 失火と遅れて燃えないサイクルは，排気弁の開きで指標を止める（下で燃えるなら燃焼の終わりにする）
+            self.burn.ik_stop = evo;
             let st = self.st;
             let y = st.y_u;
             let phi = if y[0] > 0.0 { rg.af_st() * y[1] / y[0] } else { 0.0 };
@@ -704,9 +864,7 @@ impl Cylinder {
                 let dtd = cb.c_d * gg.cbrt(); // E-X09
                 let dtb = cb.c_b * gg.cbrt(); // E-X02
                 let theta_s = ign + dtd; // E-X01
-                let ev = &self.cfg.exhaust;
-                let o = ev.theta_o; // 位相は点火の時点で一定とみなす（排気弁の開きの角度）
-                let evo = ign + (o - ign).rem_euclid(CYCLE);
+                // 排気弁の開きの角度（位相は点火の時点で一定とみなす）は上で求めた evo
                 self.burn.theta_s = theta_s;
                 self.burn.dtb = dtb;
                 self.burn.theta_e = (theta_s + dtb).min(evo); // E-X03
@@ -715,6 +873,12 @@ impl Cylinder {
                 self.burn.late = false;
                 self.acc.misfire = false;
                 self.acc.late = false;
+                if theta_s < self.burn.theta_e {
+                    self.burn.ik_stop = self.burn.theta_e;
+                    // 燃えた割合 50 % の角度（E-X04 の逆．燃焼の終わりまでに届かなければ無し）
+                    let t50 = theta_s + dtb * (std::f64::consts::LN_2 / cb.a_w).powf(1.0 / (cb.m_w + 1.0));
+                    self.acc.theta_50 = (t50 <= self.burn.theta_e).then_some(t50 - base);
+                }
                 if theta_s >= self.burn.theta_e {
                     // 着火遅れが排気弁の開きを越える：燃えない（S-10 の手順 3．失火とは別に記録する）
                     self.burn.phase = 3;
@@ -807,6 +971,9 @@ impl Cylinder {
             }
         }
         let (Some(cb), Some(rg)) = (self.cfg.combustion, real.as_ref()) else { return Ok(()) };
+        if self.burn.ik_active {
+            self.k[IK] += 1.0 / ignition_delay(&cb, st.p, st.t_u); // E-Q02
+        }
         if self.burn.phase == 2 && st.two {
             let r = burn_rate(&cb, self.q[MU], th, self.burn.theta_s, self.burn.theta_e, self.burn.dtb, omega);
             if r > 0.0 {
@@ -890,6 +1057,11 @@ impl Cylinder {
     /// 最後に終わったサイクルの記録．
     pub fn last_cycle(&self) -> Option<CycleRecord> {
         self.last
+    }
+
+    /// ノックの指標 $I_K$（S-12）．
+    pub fn knock_index(&self) -> f64 {
+        self.q[IK]
     }
 
     /// 既燃部の質量 [kg] と組成（1 ゾーンなら 0）．

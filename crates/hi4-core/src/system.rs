@@ -8,7 +8,7 @@ use crate::end::EndConfig;
 use crate::flux::Prim;
 use crate::gas::Gas;
 use crate::pipe::{Error, Pipe, PipeConfig};
-use crate::cylinder::{Cylinder, CylinderConfig, CylinderInit, CylinderState, CycleRecord, FL, MB, MU, NQC, UU, YB, YU};
+use crate::cylinder::{Cylinder, CylinderConfig, CylinderInit, CylinderState, CycleRecord, FL, IK, MB, MU, NQC, UU, YB, YU};
 use crate::engine::CYCLE;
 use crate::junction::{Branch, Junction, JunctionConfig, JunctionStats};
 use crate::thermo::{RealGas, Warm};
@@ -815,7 +815,30 @@ impl System {
                     phi_c: a.phi_c,
                     backflow_in: a.back_in,
                     t_ivc: c.st.t_u,
+                    theta_ign: a.theta_ign,
+                    ik_e: a.ik_e,
+                    knock: a.ik_e >= 1.0,
+                    ik_onset: a.ik_onset,
+                    theta_50: a.theta_50,
+                    knock_stuck: false,
                 };
+                let mut rec = rec;
+                if let Some(cb) = c.cfg.combustion {
+                    // 点火時期の制御（S-12 の手順 4〜6）：記録を閉じる吸気弁の閉じで次のサイクルの点火時期を決める（点火はこの後）
+                    if let Some(ctl) = cb.control {
+                        rec.knock_stuck = rec.knock && rec.theta_ign >= ctl.th_max - 1e-12;
+                        let obs = crate::cylinder::KnockObs { cmd: c.burn.ign_cmd, theta_ign: rec.theta_ign, theta_50: rec.theta_50, ik_e: rec.ik_e, burned: !rec.misfire && !rec.late && rec.eta_b > 0.0 };
+                        let cmd = crate::cylinder::ignition_update(&ctl, &mut c.burn.ign, &obs);
+                        c.burn.ign_cmd = cmd;
+                        if c.burn.phase != 1 && c.burn.phase != 2 {
+                            c.burn.ign_next = c.burn.ign_base + cmd;
+                        }
+                    }
+                    // 指標を 0 に戻し，このサイクルの積分を始める（S-12 の手順 1 の 2）
+                    c.q[IK] = 0.0;
+                    c.burn.ik_active = true;
+                    c.burn.ik_stop = f64::NAN;
+                }
                 c.last = Some(rec);
                 if c.series.len() == crate::cylinder::N_REC {
                     c.series.pop_front();
