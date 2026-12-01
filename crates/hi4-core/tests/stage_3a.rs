@@ -206,7 +206,11 @@ fn k65_e_z07_e_z09_two_zone_isentropic() {
 
 /// 吸気の管と排気の管をつないだ 1 気筒（固定した容器 1 気圧 300 K）．
 fn motoring(real: Option<RealGas>, cfl: f64, outer_closed: bool) -> System {
-    let n = 20;
+    motoring_n(real, cfl, outer_closed, 20)
+}
+
+/// 管のセルの数を変えた形（K-69 は 14．小さい容積の決まり K-52 が許す最も粗い大きさ．テストの時間を抑えるため）．
+fn motoring_n(real: Option<RealGas>, cfl: f64, outer_closed: bool, n: usize) -> System {
     let mk = || {
         let mut c = PipeConfig::uniform(air(), n, 0.3, 0.04);
         c.real = real.clone();
@@ -279,7 +283,7 @@ fn k69_e_z01_valve_timing_robust() {
                 sc.spawn(move || {
                     let mut bad = vec![];
                     for &(oi, di, oe, de) in ch {
-                        let mut s = motoring(None, 0.5, false);
+                        let mut s = motoring_n(None, 0.5, false, 14);
                         s.cylinder_mut(0).cfg.intake = valve(oi, di, 0.009, 0.033);
                         s.cylinder_mut(0).cfg.exhaust = valve(oe, de, 0.009, 0.028);
                         let omega = 3000.0 * PI / 30.0;

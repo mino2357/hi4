@@ -150,6 +150,9 @@ struct Vessel {
     h: f64,
 }
 
+/// 管端の $u_b = 0$ の圧力の覚え：端の状態（ρ，u，p，γ，R のビット）と，その値．
+type PsKey = ([u64; 5], f64);
+
 pub struct Pipe {
     cfg: PipeConfig,
     n: usize,
@@ -186,6 +189,8 @@ pub struct Pipe {
     steps: u64,
     last_dt: f64,
     pb: [f64; 2],
+    /// 管端の $u_b = 0$ の圧力の覚え（端の状態の値と比熱比と気体定数が同じなら使い回す．合流部が同じ段で何度も解くため）
+    ps_cache: [std::cell::Cell<Option<PsKey>>; 2],
     stopped: Option<Error>,
     stats: EndStats,
     tstats: ThermoStats,
@@ -361,6 +366,7 @@ impl Pipe {
             steps: 0,
             last_dt: 0.0,
             pb,
+            ps_cache: Default::default(),
             stopped: None,
             stats: EndStats::default(),
             tstats: ThermoStats::default(),
@@ -718,7 +724,16 @@ impl Pipe {
                 }
             }
         };
-        let r = end::solve(&cg, &gv, &c, ec, self.pb[slot], h_out, h).map_err(|fail| Error::End { left, fail, time: self.t })?;
+        let key = [c.rho.to_bits(), c.u.to_bits(), c.p.to_bits(), cg.gamma.to_bits(), cg.r.to_bits()];
+        let ps = match self.ps_cache[slot].get() {
+            Some((k, v)) if k == key => v,
+            _ => {
+                let v = end::rest_pressure(&cg, &c).map_err(|fail| Error::End { left, fail, time: self.t })?;
+                self.ps_cache[slot].set(Some((key, v)));
+                v
+            }
+        };
+        let r = end::solve_with(&cg, &gv, &c, ec, self.pb[slot], h_out, h, Some(ps)).map_err(|fail| Error::End { left, fail, time: self.t })?;
         if !r.flux.e.is_finite() {
             return Err(Error::End { left, fail: EndFail::Vacuum, time: self.t });
         }

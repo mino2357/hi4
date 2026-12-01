@@ -48,11 +48,22 @@ fn di_system(inj: Injection, p_in: f64, premix: bool) -> System {
     di_system_with(inj, p_in, premix, None)
 }
 
+/// 燃焼の設定を替えた直噴の形．
+fn di_system_comb(inj: Injection, p_in: f64, comb: Combustion) -> System {
+    di_system_full(inj, p_in, false, None, comb, N_TEST)
+}
+
 /// `intake` を与えれば吸気弁をそれに替える．
 fn di_system_with(inj: Injection, p_in: f64, premix: bool, intake_valve: Option<Valve>) -> System {
+    di_system_full(inj, p_in, premix, intake_valve, Combustion::default(), N_TEST)
+}
+
+/// 試験の管のセルの数（小さい容積の決まり K-52 が許す最も粗い大きさ．テストの時間を抑えるため）．測ることは 20．
+const N_TEST: usize = 14;
+
+fn di_system_full(inj: Injection, p_in: f64, premix: bool, intake_valve: Option<Valve>, comb: Combustion, n: usize) -> System {
     let g = RealGas::default();
     let y_in = if premix { premixed(&g, 1.0) } else { Y_AIR };
-    let n = 20;
     let mk = || {
         let mut c = PipeConfig::uniform(air(), n, 0.3, 0.04);
         c.real = Some(g.clone());
@@ -65,7 +76,7 @@ fn di_system_with(inj: Injection, p_in: f64, premix: bool, intake_valve: Option<
     en.theta0 = PI;
     let intake = Link::Fixed(EndConfig { psi: 1.0, p0: p_in, t0: 300.0, y0: y_in });
     let exhaust = Link::Fixed(EndConfig { psi: 1.0, p0: P_ATM, t0: 300.0, y0: Y_AIR });
-    let mut c = cyl(Some(Combustion::default()), (!premix).then_some(inj), 0.009);
+    let mut c = cyl(Some(comb), (!premix).then_some(inj), 0.009);
     if let Some(v) = intake_valve {
         c.intake = v;
     }
@@ -228,16 +239,17 @@ fn k81_e_i02_injection_window() {
     });
 }
 
-/// K-82：周期定常の 1 サイクルで，排気弁を出た気体の全体の当量比と，点火の時点の当量比 × TR の相対の差が ε_cyc 以下（判定 C eps_cyc）．
+/// K-78，K-82（判定 C eps_cyc）：層流燃焼速度を固定（0.8 m/s）にした直噴の 1 気筒と管（全開，3000 rpm）が，完全なサイクル 10 までに周期定常に分類され（K-78），
+/// その 1 サイクルで，排気弁を出た気体の全体の当量比と，点火の時点の当量比 × TR の相対の差が ε_cyc 以下（K-82）．1 つの運転で 2 つを確かめる（verify の時間を抑えるため）．
 #[test]
-fn k82_e_i05_trapping_ratio() {
+fn k78_k82_e_x02_e_x03_e_i05_steady_trapping_ratio() {
     let inj = Injection { m_inj: M_INJ, ..Default::default() };
-    let mut s = di_system(inj, P_ATM, false);
+    let mut s = di_system_comb(inj, P_ATM, Combustion { s_l_fixed: Some(0.8), ..Default::default() });
     run_cycles(&mut s, 11);
     for r in s.cylinder(0).cycle_series() {
         println!("K-82 サイクル {}：IMEP {:.5} MPa，φ_c {:.6}，TR {:.6}，φ_ex {:.6}，m_sc {:.3e} kg，m_a,in {:.4e} kg", r.cycle, r.imep / 1e6, r.phi_c, r.tr, r.phi_ex, r.m_sc, r.m_a_in);
     }
-    assert_eq!(s.cylinder(0).cycle_class(8, EPS_CYC), Some(CycleClass::Steady), "K-82：周期定常にならない");
+    assert_eq!(s.cylinder(0).cycle_class(8, EPS_CYC), Some(CycleClass::Steady), "K-78：周期定常にならない");
     let r = s.cylinder(0).last_cycle().unwrap();
     let rel = (r.phi_ex - r.phi_c * r.tr).abs() / (r.phi_c * r.tr);
     println!("K-82：φ_ex {:.6}，φ_c TR {:.6}，相対の差 {rel:.3e}", r.phi_ex, r.phi_c * r.tr);
@@ -248,7 +260,7 @@ fn k82_e_i05_trapping_ratio() {
 #[test]
 fn conservation_injection_system() {
     let g = RealGas::default();
-    let n = 20;
+    let n = N_TEST;
     let mk = || {
         let mut c = PipeConfig::uniform(air(), n, 0.3, 0.04);
         c.real = Some(g.clone());
@@ -315,7 +327,7 @@ fn measure_injection() {
             .map(|(name, inj, p_in, premix)| {
                 sc.spawn(move || {
                     let t0 = std::time::Instant::now();
-                    let mut s = di_system(inj, p_in, premix);
+                    let mut s = di_system_full(inj, p_in, premix, None, Combustion::default(), 20);
                     run_cycles(&mut s, 8);
                     let r = s.cylinder(0).last_cycle().unwrap();
                     format!(

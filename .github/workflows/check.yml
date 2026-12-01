@@ -20,4 +20,4 @@ jobs:
           targets: wasm32-unknown-unknown
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: npm run verify
+      - run: npm run verify:long

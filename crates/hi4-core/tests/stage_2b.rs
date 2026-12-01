@@ -134,7 +134,23 @@ fn k55_e_v02_volume_junction_loss() {
         let bound = 2.0 * closed(n, 1.0).area[0] / n as f64;
         let mut s = joined(vec![(closed(n, 1.0), uniform_init(n, 1.1 * P_ATM, T_ATM)), (closed(n, 1.0), uniform_init(n, 1.1 * P_ATM, T_ATM))], vec![(false, 0.0, src), (true, PI, out)], Form::Volume(4.0 * bound));
         let a = (G * R * T_ATM).sqrt();
-        s.step(300.0 / a).unwrap();
+        // 定常に達したら止める（上限は 300 L/a．全圧の損失の比の 10 L/a ごとの変化が 1e-12 以下）
+        let ratio_of = |s: &System| {
+            let w = s.pipe(0).prim(n - 1);
+            let dynp = 0.5 * w.rho * w.u * w.u;
+            (w.p + dynp - s.volume_state(0).p) / dynp
+        };
+        let (mut t, mut prev) = (0.0, f64::NAN);
+        while t < 300.0 / a {
+            s.step(10.0 / a).unwrap();
+            t += 10.0 / a;
+            let r = ratio_of(&s);
+            if (r - prev).abs() <= 1e-12 {
+                break;
+            }
+            prev = r;
+        }
+        println!("K-55（{n} セル）：{:.0} L/a で定常", t * a);
         let w = s.pipe(0).prim(n - 1);
         let pv = s.volume_state(0).p;
         let dynp = 0.5 * w.rho * w.u * w.u;
@@ -163,8 +179,9 @@ fn real_init(g: &RealGas, n: usize, p: f64, t: f64, y: [f64; NY]) -> Vec<Prim> {
 
 /// 保存：向きを扱う合流部に 3 本の閉じた管（6 成分，反応あり）．圧力の差で流れが行き来し，枝の向きが何度も入れ替わる運転で，
 /// 系の全体の質量，全エネルギー，元素，CO と NO の収支が変わらず（判定 A），合流部の解き方が一度も止まらない．
+/// 長い試験（普段の verify では走らせない．npm run verify:long）．合流部の保存は，普段は review3 の `conservation_junction_loss_above_dynamic` で確かめる．
 #[test]
-fn conservation_junction_reversing() {
+fn long_conservation_junction_reversing() {
     let g = RealGas::default();
     let n = 50;
     let mk = || {

@@ -269,10 +269,13 @@ fn transmitted_via(m: f64, klc: f64, cpl: usize, flat: f64, eps: f64, volume: bo
 
 /// K-57 の透過の比の列（波長あたりのセルの数 64，128，256）．6 本の計算（3 つの格子 × 膨張室の有無）はスレッドで並べて走らせる．
 fn k57_series(klc: f64, flat: f64, eps: f64) -> [(f64, f64); 3] {
+    k57_series_with(klc, flat, eps, [64, 128, 256])
+}
+
+fn k57_series_with(klc: f64, flat: f64, eps: f64, cpls: [usize; 3]) -> [(f64, f64); 3] {
     let m: f64 = 4.0;
     let tl = 10.0 * (1.0 + 0.25 * (m - 1.0 / m).powi(2) * klc.sin().powi(2)).log10();
     let exact = 10f64.powf(-tl / 20.0);
-    let cpls = [64, 128, 256];
     let amps: Vec<f64> = std::thread::scope(|sc| {
         let hs: Vec<_> = cpls.iter().flat_map(|&cpl| [m, 1.0].map(|mm| sc.spawn(move || transmitted_junction(mm, klc, cpl, flat, eps)))).collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -284,18 +287,30 @@ fn k57_series(klc: f64, flat: f64, eps: f64) -> [(f64, f64); 3] {
     })
 }
 
-/// K-57：膨張室（断面積の比 4．合流部でつなぐ形．S-07 の手順 2）の透過損失に，透過の振幅の比が次数 1 で収束する（判定 B．$kL_c = \pi/4$，$\pi/2$）．
-#[test]
-fn k57_e_p02_e_j02_expansion_chamber() {
+/// K-57 の判定：$kL_c = \pi/4$，$\pi/2$ で，透過の振幅の比が次数 1 で収束する（判定 B）．`cpls` は波長あたりのセルの数．
+fn k57_check(cpls: [usize; 3]) {
     let flat: f64 = std::env::var("HI4_K57_FLAT").ok().and_then(|v| v.parse().ok()).unwrap_or(7.0);
     let res: Vec<[(f64, f64); 3]> = std::thread::scope(|sc| {
-        let hs: Vec<_> = [PI / 4.0, PI / 2.0].map(|klc| sc.spawn(move || k57_series(klc, flat, 1e-4))).into_iter().collect();
+        let hs: Vec<_> = [PI / 4.0, PI / 2.0].map(|klc| sc.spawn(move || k57_series_with(klc, flat, 1e-4, cpls))).into_iter().collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for (klc, r) in [PI / 4.0, PI / 2.0].iter().zip(res) {
         let e = r.map(|(r, x)| (r - x).abs());
         judge_b(&format!("K-57 透過の比（kLc = {klc:.4}）"), e, 1.0, 1e-9);
     }
+}
+
+/// K-57：膨張室（断面積の比 4．合流部でつなぐ形．S-07 の手順 2）の透過損失に，透過の振幅の比が次数 1 で収束する（判定 B．$kL_c = \pi/4$，$\pi/2$）．
+/// 普段の verify は波長あたり 32，64，128 セル（S-07 のテスト 2 の 5）．
+#[test]
+fn k57_e_p02_e_j02_expansion_chamber() {
+    k57_check([32, 64, 128]);
+}
+
+/// 長い試験（K-57）：S-07 の格子（波長あたり 64，128，256 セル）で同じ判定．npm run verify:long と CI で走らせる．
+#[test]
+fn long_k57_expansion_chamber_fine() {
+    k57_check([64, 128, 256]);
 }
 
 /// 測るだけ：K-57 の $kL_c = \pi$（膨張室の共鳴．判定しない．Q-21）．HI4_K57_EPS で振幅を変える．
@@ -321,3 +336,5 @@ fn conservation_area_ratio_limit() {
     cfg.area[10] = cfg.area[5];
     assert!(Pipe::new(cfg, &vec![Prim { rho: 1.2, u: 0.0, p: P_ATM, y: y_air() }; 10]).is_ok());
 }
+
+

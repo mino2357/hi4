@@ -37,10 +37,15 @@ fn cyl(comb: Combustion, wall: bool, lift: f64) -> CylinderConfig {
 }
 
 /// 1 気筒と吸排気の管（各 0.3 m，20 セル．端は容器）．吸気の容器は `p_in`，当量比 `phi` の予混合気．
+/// 試験は管を 14 セルにする（小さい容積の決まり K-52 が許す最も粗い大きさ．テストの時間を抑えるため）．測ることと長い試験は 20 セル．
 fn firing_system(comb: Combustion, p_in: f64, phi: f64) -> System {
+    firing_system_with(comb, p_in, phi, 14, 0.5)
+}
+
+/// 管のセルの数 `n` と，クランク角の刻みの上限 `dmax` [°] を変えた形（速い試験に使う）．
+fn firing_system_with(comb: Combustion, p_in: f64, phi: f64, n: usize, dmax: f64) -> System {
     let g = RealGas::default();
     let y = premixed(&g, phi);
-    let n = 20;
     let mk = || {
         let mut c = PipeConfig::uniform(air(), n, 0.3, 0.04);
         c.real = Some(g.clone());
@@ -51,6 +56,7 @@ fn firing_system(comb: Combustion, p_in: f64, phi: f64) -> System {
     let rho_e = rho_pt(&g, P_ATM, 300.0, &hi4_core::Y_AIR);
     let mut en = Engine::new(3000.0);
     en.theta0 = PI;
+    en.dtheta_max = dmax.to_radians();
     let intake = Link::Fixed(EndConfig { psi: 1.0, p0: p_in, t0: 300.0, y0: y });
     let exhaust = Link::Fixed(EndConfig { psi: 1.0, p0: P_ATM, t0: 300.0, y0: hi4_core::Y_AIR });
     System::build(SystemParts {
@@ -135,11 +141,12 @@ fn k77_e_x03_misfire_finite() {
     });
 }
 
-/// K-78：層流燃焼速度を固定（0.8 m/s）にした 1 気筒と管（全開，3000 rpm）が，10 サイクル以内に周期定常に分類される（判定 C eps_cyc）．
+/// 長い試験（K-78．予混合）：層流燃焼速度を固定（0.8 m/s）にした 1 気筒と管（全開，3000 rpm）が，10 サイクル以内に周期定常に分類される（判定 C eps_cyc）．
+/// K-78 の照合は，直噴の運転で K-82 と一緒に確かめる `k78_k82_…`（stage_3d）．
 #[test]
-fn k78_e_x02_e_x03_fixed_speed_steady() {
+fn long_k78_premixed_fixed_speed_steady() {
     let comb = Combustion { s_l_fixed: Some(0.8), ..Default::default() };
-    let mut s = firing_system(comb, P_ATM, 1.0);
+    let mut s = firing_system_with(comb, P_ATM, 1.0, 20, 0.5);
     // 初めの記録（サイクル 0）は，始めから最初の吸気弁の閉じまでの部分．完全なサイクル 1〜10 の 10 サイクルまで回す
     run_cycles(&mut s, 11);
     let r: Vec<_> = s.cylinder(0).cycle_series().copied().collect();
@@ -241,7 +248,7 @@ fn measure_cycle_series() {
             .map(|&(name, p_in, phi)| {
                 sc.spawn(move || {
                     let t0 = std::time::Instant::now();
-                    let mut s = firing_system(Combustion::default(), p_in, phi);
+                    let mut s = firing_system_with(Combustion::default(), p_in, phi, 20, 0.5);
                     let omega = 3000.0 * PI / 30.0;
                     let mut err = None;
                     for _ in 0..20 {
@@ -283,11 +290,11 @@ fn k35_e_e02_e_e07_nearly_closed_valve() {
     println!("K-35 ほぼ閉じた弁：p_b {:.6} Pa，反復 {} 回，流束 {:.4e}", st.p_b, st.iters, st.flux.m);
 }
 
-/// K-35：燃焼のある 1 気筒と管（全開，3000 rpm，φ 1）を 20 サイクル回しても，管端の方程式が求まらずに止まることが無い．
-/// 直す前は 18 サイクル目（0.731 s）に排気弁の管端で止まった．
+/// 長い試験（K-35）：燃焼のある 1 気筒と管（全開，3000 rpm，φ 1）を 20 サイクル回しても，管端の方程式が求まらずに止まることが無い．
+/// 直す前は 18 サイクル目（0.731 s）に排気弁の管端で止まった．普段の verify では走らせない（npm run verify:long）．K-35 の照合は `k35_e_e02_e_e07_nearly_closed_valve`．
 #[test]
-fn k35_e_e02_e_e07_long_firing_run() {
-    let mut s = firing_system(Combustion::default(), P_ATM, 1.0);
+fn long_k35_firing_20_cycles() {
+    let mut s = firing_system_with(Combustion::default(), P_ATM, 1.0, 20, 0.5);
     let omega = 3000.0 * PI / 30.0;
     for k in 0..20 {
         if let Err(e) = s.step(4.0 * PI / omega) {
@@ -297,3 +304,4 @@ fn k35_e_e02_e_e07_long_firing_run() {
     let r = s.cylinder(0).last_cycle().unwrap();
     println!("K-35 20 サイクル：IMEP {:.5} MPa，分類 {:?}", r.imep / 1e6, s.cylinder(0).cycle_class(8, EPS_CYC));
 }
+
