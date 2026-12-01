@@ -109,3 +109,17 @@ impl Valve {
         self.n_v as f64 * (PI * self.d_v * lift).min(0.25 * PI * self.d_v * self.d_v) // E-L02
     }
 }
+
+/// E-K03：点火の順序 `order`（気筒の番号 1〜4．既定 1–3–4–2）から，気筒 1〜4 の位相 $\Delta_n$ [rad]（S-13 の手順 1）．
+/// $k$ 番目に点火する気筒の位相は $(k-1)\cdot 180^\circ$．$\theta_n = \theta - \Delta_n$ なので，位相の大きい気筒ほど遅れて上死点に来る．
+/// 順序が 1〜4 の並べ替えでなければ `None`．
+pub fn firing_offsets(order: [usize; 4]) -> Option<[f64; 4]> {
+    let mut off = [f64::NAN; 4];
+    for (k, &c) in order.iter().enumerate() {
+        if !(1..=4).contains(&c) || !off[c - 1].is_nan() {
+            return None;
+        }
+        off[c - 1] = k as f64 * std::f64::consts::PI; // E-K03
+    }
+    Some(off)
+}

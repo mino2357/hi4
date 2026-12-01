@@ -410,6 +410,16 @@ impl Junction {
                 let (me, r) = solve_at(p + d_of(m))?;
                 Ok((m - me, me, r))
             };
+            // （試し）下端で管端の状態が求まらなければ，求まる所まで 0 の側へ二分で縮める
+            if g(a).is_err() {
+                shrunk = true;
+                let (mut bad, mut good) = (a, 0.0_f64);
+                for _ in 0..60 {
+                    let mid = 0.5 * (bad + good);
+                    if g(mid).is_ok() { good = mid } else { bad = mid }
+                }
+                a = good;
+            }
             let (ga0, me_a, ra) = g(a)?;
             if ga0 > 0.0 && shrunk {
                 // この p_J では，容器の圧力が正でいられる範囲に根が無い：流量を限界に置いて和を求め，外側の挟み込みは続ける

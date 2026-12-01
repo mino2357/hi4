@@ -395,6 +395,9 @@ pub struct CycleRecord {
     pub ik_onset: f64,
     pub theta_50: Option<f64>,
     pub knock_stuck: bool,
+    /// 体積効率（E-A08．S-13 の手順 3）：基準が大気の密度，サージタンクのサイクルの平均の密度（基準が無ければ NaN）
+    pub eta_v_atm: f64,
+    pub eta_v_tank: f64,
 }
 
 /// サイクルの系列の分類（S-10 の手順 2．K-79）．
@@ -460,6 +463,9 @@ pub(crate) struct Acc {
     pub ik_e: f64,
     pub ik_onset: f64,
     pub theta_50: Option<f64>,
+    /// サージタンクの密度の時間の積分と時間（体積効率の基準．S-13）
+    pub rho_tank_t: f64,
+    pub t_rec: f64,
 }
 
 impl Acc {
