@@ -545,6 +545,8 @@ pub struct Cylinder {
     pub(crate) m_cmd: f64,
     pub(crate) m_a_last: f64,
     afst: f64,
+    /// 系が与える目標の当量比 φ_t（排気の温度の制限．S-16 の手順 4）．あれば設定の値の代わりに使う
+    pub(crate) phi_override: Option<f64>,
 }
 
 /// 比熱が一定の気体の比エントロピー（定数を除く）．
@@ -557,7 +559,7 @@ impl Cylinder {
     pub fn new(cfg: CylinderConfig, init: &CylinderInit, th_n: f64, gas: &Gas, real: &Option<RealGas>) -> Result<Self, ThermoFail> {
         stub!();
         let v = cfg.geom.volume(th_n);
-        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0, m_cmd: 0.0, m_a_last: 0.0, afst: f64::NAN };
+        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0, m_cmd: 0.0, m_a_last: 0.0, afst: f64::NAN, phi_override: None };
         // 圧力と温度からの密度，比内部エネルギー，比エントロピー
         let state = |t: f64, y: &[f64; NY], w: &mut Warm| -> Result<(f64, f64, f64), ThermoFail> {
             match real {
@@ -1141,7 +1143,7 @@ impl Cylinder {
         if on && !self.inj_on {
             self.acc.inj_s = th;
             // E-N03，E-N04：噴射量の指令（補正 0，ばらつき 1．S-15 の手順 3）
-            self.m_cmd = match inj.phi_target {
+            self.m_cmd = match inj.phi_target.map(|p| self.phi_override.unwrap_or(p)) {
                 Some(phi) if self.afst.is_finite() && self.afst > 0.0 => phi * self.m_a_last.max(0.0) / self.afst, // E-N03
                 _ => inj.m_inj,
             }; // E-N04（g_n = 1，c_com = c_n = 0）

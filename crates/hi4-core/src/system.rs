@@ -133,6 +133,56 @@ pub struct SystemParts {
     pub reactions: bool,
     /// 体積効率の基準（S-13 の手順 3）．無ければ記録の体積効率は NaN
     pub eta_ref: Option<EtaRef>,
+    /// 排気の温度の制限（S-16）．無ければ測らない
+    pub exhaust_limit: Option<ExhaustLimit>,
+}
+
+/// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExhaustLimit {
+    pub pipe: usize,
+    pub left: bool,
+    /// 上限 $T_{lim}$ [K]（既定 1223），当量比の設定の値 $\phi_{set}$ と上限 $\phi_{max}$（既定 1.3），ゲイン $k_T$（既定 1．0 なら測るだけ）
+    pub t_lim: f64,
+    pub phi_set: f64,
+    pub phi_max: f64,
+    pub k_t: f64,
+}
+
+impl ExhaustLimit {
+    /// 既定の値（S-16 の手順 5）．測る所は系を組むときに決める．
+    pub fn new(phi_set: f64) -> Self {
+        ExhaustLimit { pipe: 0, left: true, t_lim: 1223.0, phi_set, phi_max: 1.3, k_t: 1.0 }
+    }
+    /// 測るだけ（$\phi_t$ は $\phi_{set}$ のまま）．
+    pub fn probe(phi_set: f64) -> Self {
+        ExhaustLimit { k_t: 0.0, phi_max: phi_set, ..Self::new(phi_set) }
+    }
+}
+
+/// 1 サイクルの排気の温度の記録（S-16 の手順 7）：平均 $\bar T_{ex}$（「無い」なら None），そのサイクルの後の目標の当量比．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExhaustRecord {
+    pub t_ex: Option<f64>,
+    pub phi_t: f64,
+}
+
+/// E-N01：排気の温度の平均．`m_t`，`m`，`m_abs` は 1 サイクルの $\oint \dot m T\,dt$，$\oint \dot m\,dt$，$\oint \lvert\dot m\rvert\,dt$．
+/// 正味の流量が十分に正でない（0 以下か，通った量の 1 割より小さい）か，値が有限でなければ「無い」（S-16 の手順 2）．
+pub fn exhaust_mean(m_t: f64, m: f64, m_abs: f64) -> Option<f64> {
+    if !(m > 0.0 && m >= 0.1 * m_abs) {
+        return None;
+    }
+    let t = m_t / m; // E-N01
+    t.is_finite().then_some(t)
+}
+
+/// E-N02：次のサイクルの目標の当量比．平均が「無い」か有限でなければ前の値のまま．
+pub fn phi_target_update(c: &ExhaustLimit, phi_t: f64, t_ex: Option<f64>) -> f64 {
+    match t_ex {
+        Some(t) if t.is_finite() => (phi_t + c.k_t * (t - c.t_lim) / c.t_lim).clamp(c.phi_set, c.phi_max), // E-N02
+        _ => phi_t,
+    }
 }
 
 /// 体積効率の基準（E-A08．S-13 の手順 3）：大気の密度と，サージタンクの容積の番号（その密度のサイクルの時間の平均を使う）．
@@ -230,6 +280,13 @@ pub struct System {
     /// 回転の積算（作ってから．段の重みで）：∫ω dt，∫T_g ω dt，∫T_f ω dt，∫T_L ω dt，軸の仕事（E-A17）と，ステップの初めの値
     rot_acc: [f64; 5],
     rot_acc0: [f64; 5],
+    /// 排気の温度の制限（S-16）：設定，目標の当量比 φ_t，積算 [∮ṁT dt，∮ṁ dt，∮|ṁ| dt] とステップの初めの値，次の区切りのクランク角，記録
+    ex_limit: Option<ExhaustLimit>,
+    phi_t: f64,
+    ex_acc: [f64; 3],
+    ex_acc0: [f64; 3],
+    ex_next: f64,
+    ex_series: std::collections::VecDeque<ExhaustRecord>,
 }
 
 impl System {
@@ -246,7 +303,12 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit } = parts;
+        if let Some(x) = exhaust_limit {
+            if !(x.pipe < pipes.len() && x.t_lim > 0.0 && x.phi_set > 0.0 && x.phi_max >= x.phi_set && x.k_t >= 0.0 && x.k_t.is_finite()) {
+                return Err(SystemError::Config("排気の温度の制限：管の番号，上限（正），当量比の上限（設定の値以上），ゲイン（0 以上）"));
+            }
+        }
         if pipes.len() != links.len() || (pipes.is_empty() && cylinders.is_empty()) {
             return Err(SystemError::Config("管とつなぎ先の数が合わない"));
         }
@@ -402,9 +464,10 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5] };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default() };
         if let Some(en) = s.engine {
             s.rot = [en.theta0, en.omega(), 0.0];
+            s.ex_next = en.theta0 + crate::engine::CYCLE;
         }
         s.volume_states().map_err(|i| SystemError::Volume { name: s.vols[i].cfg.name.clone(), time: 0.0 })?;
         Ok(s)
@@ -511,6 +574,16 @@ impl System {
         if let Some(d) = self.engine.as_mut().and_then(|e| e.dynamics.as_mut()) {
             d.dyno = dyno;
         }
+    }
+    /// 排気の温度の制限の設定，今の目標の当量比 φ_t，サイクルごとの記録（古い順．S-16 の手順 7）．
+    pub fn exhaust_limit(&self) -> Option<ExhaustLimit> {
+        self.ex_limit
+    }
+    pub fn phi_target(&self) -> Option<f64> {
+        self.ex_limit.map(|_| self.phi_t)
+    }
+    pub fn exhaust_series(&self) -> impl Iterator<Item = &ExhaustRecord> {
+        self.ex_series.iter()
     }
     /// 負荷（カムの位相の表に使う）を変える．
     pub fn set_load(&mut self, load: f64) {
@@ -650,6 +723,7 @@ impl System {
         self.produced = self.produced0;
         self.rot = self.rot_saved;
         self.rot_acc = self.rot_acc0;
+        self.ex_acc = self.ex_acc0;
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -685,6 +759,7 @@ impl System {
         }
         self.rot_saved = self.rot;
         self.rot_acc0 = self.rot_acc;
+        self.ex_acc0 = self.ex_acc;
         let mut dt = dt_max;
         // 気化（E-I03）は時定数 τ_ev の減衰なので，刻みを τ_ev 以下にする（RK3 の安定の範囲．小さい τ_ev を設定しても振動しない）
         for c in &self.cyls {
@@ -702,6 +777,12 @@ impl System {
         let w0 = self.rot[1];
         if let (Some(en), true) = (self.engine, w0 > 0.0) {
             dt = dt.min(en.dtheta_max / w0); // S-08 の手順 6
+            if self.ex_limit.is_some() {
+                let d = self.ex_next - self.rot[0];
+                if d > 1e-6 * en.dtheta_max {
+                    dt = dt.min(d / w0);
+                }
+            }
             // 噴射の始まりと終わりでステップがちょうど終わるように（S-11 の手順 2 の 1．丸めの大きさの残りは越えたものとする）
             let (th, tol) = (self.theta(), 1e-6 * en.dtheta_max);
             for c in &self.cyls {
@@ -740,7 +821,9 @@ impl System {
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
             let tol = self.engine.map(|e| 1e-6 * e.dtheta_max).unwrap_or(0.0);
+            let phi_t = self.ex_limit.map(|_| self.phi_t);
             let c = &mut self.cyls[i];
+            c.phi_override = phi_t; // S-16 の手順 4
             c.inj_event(th, tol);
             c.q0 = c.q;
         }
@@ -796,6 +879,16 @@ impl System {
             for i in 0..self.pipes.len() {
                 if let Err(error) = self.pipes[i].stage(s, dt) {
                     return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
+                }
+                // 排気の温度の平均の積算（E-N01．S-16 の手順 1，2）：測る端の面の質量流量（管の向きが正）と，端のセルの温度
+                if let Some(x) = self.ex_limit.filter(|x| x.pipe == i) {
+                    let p = &self.pipes[i];
+                    let (f, area) = p.end_flux_value(x.left);
+                    let m = f.m * area;
+                    let t = p.temperature(if x.left { 0 } else { p.n() - 1 });
+                    self.ex_acc[0] += wgt * dt * m * t;
+                    self.ex_acc[1] += wgt * dt * m;
+                    self.ex_acc[2] += wgt * dt * m.abs();
                 }
                 // (c) 管端の流束を，向きを反転して容積に足す（E-V01〜E-V03．容積へ入る向きが正）
                 for side in 0..2 {
@@ -902,6 +995,19 @@ impl System {
         self.steps += 1;
         let _ = omega;
         self.cycle_records(theta_start, self.rot[0], dt);
+        // 排気の温度の制限：サイクルの区切り（θ0 + 4πk）で目標の当量比を更新する（E-N02．S-16 の手順 3）
+        if let (Some(x), Some(en)) = (self.ex_limit, self.engine) {
+            if self.rot[0] >= self.ex_next - 1e-6 * en.dtheta_max {
+                let t_ex = exhaust_mean(self.ex_acc[0], self.ex_acc[1], self.ex_acc[2]);
+                self.phi_t = phi_target_update(&x, self.phi_t, t_ex);
+                if self.ex_series.len() == crate::cylinder::N_REC {
+                    self.ex_series.pop_front();
+                }
+                self.ex_series.push_back(ExhaustRecord { t_ex, phi_t: self.phi_t });
+                self.ex_acc = [0.0; 3];
+                self.ex_next += crate::engine::CYCLE;
+            }
+        }
         Ok(dt)
     }
 

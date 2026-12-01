@@ -99,7 +99,7 @@ fn key(r: &hi4_core::OpResult) -> String {
 /// K-103：掃引を 2 点目で止めて再開した結果が，止めずに計算した結果と同じ．
 #[test]
 fn k102_k103_e_a02_sweep_independent_resume() {
-    let opt = OpOptions { eps: 1e-3, max_cycles: 2 };
+    let opt = OpOptions { max_cycles: 2, ..Default::default() };
     let pts = vec![OpPoint { rpm: 2000.0, load: 1.0 }, OpPoint { rpm: 3000.0, load: 0.3 }, OpPoint { rpm: 4000.0, load: 0.1 }];
     let (full, alone, resumed) = std::thread::scope(|sc| {
         let a = sc.spawn(|| {
