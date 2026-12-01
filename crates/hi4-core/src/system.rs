@@ -744,14 +744,8 @@ impl System {
             let (a, b) = (th0 - c.cfg.offset, th1 - c.cfg.offset);
             let iv = &c.cfg.intake;
             let phi = iv.phase.value(en.rpm, en.load);
+            // サイクルは吸気弁の閉じで区切る（S-10 の手順 1．x_b,IVC，点火，燃焼が 1 つの記録に入る）
             if iv.lift(a, phi) > 0.0 && iv.lift(b, phi) == 0.0 {
-                let mu = c.q[MU];
-                c.acc.m_ivc = c.q[MU] + c.q[MB];
-                c.acc.xb_ivc = (c.q[YU + 2] + c.q[YU + 3]) / mu; // E-Z13
-                c.wref = (c.st.p, c.st.v, c.st.t_u); // Woschni の基準（E-Y01）
-            }
-            let cyc = (b / CYCLE).floor() as i64;
-            if cyc != c.acc.cycle {
                 let u = c.q[UU];
                 let du = u - c.acc.u_start;
                 let a = c.acc;
@@ -771,10 +765,18 @@ impl System {
                     s_l: a.s_l,
                     misfire: a.misfire,
                     p_max: a.p_max,
+                    imep: a.work / c.cfg.geom.vd(), // S-10 の手順 1
+                    late: a.late,
                 };
                 c.last = Some(rec);
-                // 吸気弁が閉じた時点の量は，次のサイクルの点火（失火の判定）にも使うので残す
-                c.acc = crate::cylinder::Acc { u_start: u, cycle: cyc, xb_ivc: a.xb_ivc, m_ivc: a.m_ivc, ..Default::default() };
+                if c.series.len() == crate::cylinder::N_REC {
+                    c.series.pop_front();
+                }
+                c.series.push_back(rec);
+                let mu = c.q[MU];
+                // 次のサイクルの初め：吸気弁が閉じた時点の量（点火の失火の判定と層流燃焼速度にも使う）
+                c.acc = crate::cylinder::Acc { u_start: u, cycle: a.cycle + 1, m_ivc: c.q[MU] + c.q[MB], xb_ivc: (c.q[YU + 2] + c.q[YU + 3]) / mu, ..Default::default() }; // E-Z13
+                c.wref = (c.st.p, c.st.v, c.st.t_u); // Woschni の基準（E-Y01）
             }
         }
         let _ = YB;

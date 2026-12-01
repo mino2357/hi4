@@ -42,11 +42,13 @@ pub struct Combustion {
     pub p_ref: f64,
     /// 種を作る Wiebe の燃えた割合（これに達したステップの初めに，その時点の x_b の大きさの種を作る．S-09 の手順 2．既定 1e-3）
     pub seed: f64,
+    /// 層流燃焼速度の固定の値 [m/s]（S-10 の手順 4．`None` なら E-X07．0 はそのサイクルを失火にする）
+    pub s_l_fixed: Option<f64>,
 }
 
 impl Default for Combustion {
     fn default() -> Self {
-        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3 }
+        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3, s_l_fixed: None }
     }
 }
 
@@ -129,6 +131,8 @@ pub struct BurnState {
     pub hot_unburned: bool,
     /// 2 ゾーンの間の，RK のすべての段の状態での既燃部の温度の最大（S-09 のテスト 8．種の直後の跳ねを見る）
     pub t_b_max: f64,
+    /// 着火遅れが燃焼の終わり（排気弁の開き）を越えて燃えなかった（S-10 の手順 3．失火とは別）
+    pub late: bool,
 }
 
 /// 既燃部の初めの状態（テストで初めから 2 ゾーンを置くとき）．
@@ -207,7 +211,42 @@ pub struct CycleRecord {
     pub s_l: f64,
     pub misfire: bool,
     pub p_max: f64,
+    /// 図示平均有効圧 $W/V_d$ [Pa]（S-10 の手順 1），着火遅れが燃焼の終わりを越えて燃えなかったか
+    pub imep: f64,
+    pub late: bool,
 }
+
+/// サイクルの系列の分類（S-10 の手順 2．K-79）．
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CycleClass {
+    /// 周期定常
+    Steady,
+    /// 周期 2
+    Period2,
+    /// それ以外
+    Other,
+}
+
+/// 系列の分類（S-10 の手順 2）：連続する 2 つの差の最大が `eps` × 平均の絶対値以下なら周期定常，そうでなく 2 つおきの差の最大がそれ以下なら周期 2，それ以外．
+/// 系列は 4 つ以上（足りなければ `None`）．
+pub fn classify(x: &[f64], eps: f64) -> Option<CycleClass> {
+    if x.len() < 4 {
+        return None;
+    }
+    let mean = x.iter().sum::<f64>() / x.len() as f64;
+    let lim = eps * mean.abs();
+    let d = |k: usize| x.windows(k + 1).map(|w| (w[k] - w[0]).abs()).fold(0.0_f64, f64::max);
+    Some(if d(1) <= lim {
+        CycleClass::Steady
+    } else if d(2) <= lim {
+        CycleClass::Period2
+    } else {
+        CycleClass::Other
+    })
+}
+
+/// 気筒ごとに持つサイクルの記録の数（S-10 の手順 1）．
+pub const N_REC: usize = 64;
 
 /// 積算（段の重みで）．
 #[derive(Clone, Copy, Debug, Default)]
@@ -226,6 +265,7 @@ pub(crate) struct Acc {
     pub misfire: bool,
     pub theta_s: f64,
     pub theta_e: f64,
+    pub late: bool,
 }
 
 pub struct Cylinder {
@@ -238,6 +278,8 @@ pub struct Cylinder {
     pub(crate) acc0: Acc,
     pub(crate) last: Option<CycleRecord>,
     pub(crate) last0: Option<CycleRecord>,
+    /// 最近の N_REC サイクルの記録（古い順．S-10 の手順 1）
+    pub(crate) series: std::collections::VecDeque<CycleRecord>,
     /// 仕事 $\int p\,dV$ と壁への熱の積算（作ってから．段の重みで），ステップの初めの値
     pub(crate) work_sum: f64,
     pub(crate) work_sum0: f64,
@@ -267,7 +309,7 @@ impl Cylinder {
     pub fn new(cfg: CylinderConfig, init: &CylinderInit, th_n: f64, gas: &Gas, real: &Option<RealGas>) -> Result<Self, ThermoFail> {
         stub!();
         let v = cfg.geom.volume(th_n);
-        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default() };
+        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default() };
         // 圧力と温度からの密度，比内部エネルギー，比エントロピー
         let state = |t: f64, y: &[f64; NY], w: &mut Warm| -> Result<(f64, f64, f64), ThermoFail> {
             match real {
@@ -314,6 +356,7 @@ impl Cylinder {
         c.st.p = init.p;
         c.st.t_b = init.burned.map(|b| b.t).unwrap_or(0.0);
         c.wref = (init.p, v, init.t);
+        c.acc.u_start = c.q[UU];
         if let Some(cb) = c.cfg.combustion {
             // 次の点火：圧縮上死点（θ_n = 4πk）からの角度
             let k = ((th_n - cb.ignition) / CYCLE).floor() + 1.0;
@@ -563,15 +606,22 @@ impl Cylinder {
             let st = self.st;
             let y = st.y_u;
             let phi = if y[0] > 0.0 { rg.af_st() * y[1] / y[0] } else { 0.0 };
-            let s_l = laminar_speed(&cb, phi, st.t_u, st.p, self.acc.xb_ivc);
+            let s_l = match cb.s_l_fixed {
+                // S-10 の手順 4：燃料か空気が無ければ失火のまま
+                Some(v) if y[0] > 0.0 && y[1] > 0.0 => v.max(0.0),
+                Some(_) => 0.0,
+                None => laminar_speed(&cb, phi, st.t_u, st.p, self.acc.xb_ivc),
+            };
             self.burn.s_l = s_l;
             self.acc.s_l = s_l;
             if s_l <= 0.0 || omega <= 0.0 || self.st.two {
                 // 失火：G，着火遅れ，期間を計算しない（S-09 の手順 1）
                 self.burn.phase = 3;
                 self.burn.misfire = true;
+                self.burn.late = false;
                 self.burn.eta_b = 0.0;
                 self.acc.misfire = true;
+                self.acc.late = false;
                 self.acc.eta_b = 0.0;
             } else {
                 let g = &self.cfg.geom;
@@ -589,14 +639,38 @@ impl Cylinder {
                 self.burn.theta_e = (theta_s + dtb).min(evo); // E-X03
                 self.burn.phase = 1;
                 self.burn.misfire = false;
+                self.burn.late = false;
                 self.acc.misfire = false;
+                self.acc.late = false;
+                if theta_s >= self.burn.theta_e {
+                    // 着火遅れが排気弁の開きを越える：燃えない（S-10 の手順 3．失火とは別に記録する）
+                    self.burn.phase = 3;
+                    self.burn.late = true;
+                    self.burn.eta_b = 0.0;
+                    self.acc.late = true;
+                    self.acc.eta_b = 0.0;
+                }
                 self.acc.theta_s = theta_s;
                 self.acc.theta_e = self.burn.theta_e;
             }
         }
         // 燃焼の始まり：Wiebe の燃えた割合が種の大きさに達したら，その時点の x_b の大きさの種を作って 2 ゾーンにする（S-09 の手順 2）
         let xb_now = if self.burn.phase == 1 { wiebe_fraction(&cb, th.min(self.burn.theta_e), self.burn.theta_s, self.burn.dtb) } else { 0.0 };
-        if self.burn.phase == 1 && th >= self.burn.theta_s && (xb_now >= cb.seed || th >= self.burn.theta_e) {
+        if self.burn.phase == 1 && th >= self.burn.theta_e && xb_now < cb.seed {
+            // 小さな燃焼（S-10 の手順 3）：燃焼の終わりまでに燃えた割合が種の大きさに届かない．2 ゾーンにせず，1 ゾーンのまま x_b(θ_e) の分の組成を移す（U は変えない）
+            let st = self.st;
+            let m = self.q[MU];
+            let yhat = hat_y(rg, &st.y_u, st.y_u[4]); // 種と同じく CO は未燃部の値
+            for k in 0..NY {
+                self.q[YU + k] = (1.0 - xb_now) * self.q[YU + k] + xb_now * m * yhat[k]; // E-Z06
+            }
+            self.burn.phase = 3;
+            self.burn.eta_b = xb_now; // E-X03
+            self.acc.eta_b = xb_now;
+            self.state(th, omega, &crate::gas::Gas::air(), real)?;
+            return Ok(());
+        }
+        if self.burn.phase == 1 && th >= self.burn.theta_s && xb_now >= cb.seed {
             let st = self.st;
             let m = self.q[MU];
             let s = rg.entropy(st.t_u, st.rho_u, &st.y_u, &mut self.warm_u)?;
@@ -724,6 +798,20 @@ impl Cylinder {
     /// 最後に終わったサイクルの記録．
     pub fn last_cycle(&self) -> Option<CycleRecord> {
         self.last
+    }
+
+    /// 最近の N_REC サイクルの記録（古い順．S-10 の手順 1）．
+    pub fn cycle_series(&self) -> impl Iterator<Item = &CycleRecord> {
+        self.series.iter()
+    }
+
+    /// 最近の `n` サイクルの IMEP の系列の分類（S-10 の手順 2）．記録が `n` より少ないか `n` が 4 より小さければ `None`．
+    pub fn cycle_class(&self, n: usize, eps: f64) -> Option<CycleClass> {
+        if n > self.series.len() {
+            return None;
+        }
+        let x: Vec<f64> = self.series.iter().skip(self.series.len() - n).map(|r| r.imep).collect();
+        classify(&x, eps)
     }
 }
 
