@@ -135,6 +135,8 @@ pub struct SystemParts {
     pub eta_ref: Option<EtaRef>,
     /// 排気の温度の制限（S-16）．無ければ測らない
     pub exhaust_limit: Option<ExhaustLimit>,
+    /// EGR 率を測る所（S-17）．無ければ測らない
+    pub egr_probe: Option<EgrProbe>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -183,6 +185,21 @@ pub fn phi_target_update(c: &ExhaustLimit, phi_t: f64, t_ex: Option<f64>) -> f64
         Some(t) if t.is_finite() => (phi_t + c.k_t * (t - c.t_lim) / c.t_lim).clamp(c.phi_set, c.phi_max), // E-N02
         _ => phi_t,
     }
+}
+
+/// EGR 率を測る所（S-17 の手順 4）：EGR の弁の管端（管 `pipe` の端．`left` なら左）．流量は，その端から管の外（吸気側の容積）へ出る向きを正とする．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EgrProbe {
+    pub pipe: usize,
+    pub left: bool,
+}
+
+/// 1 サイクルの EGR の記録（S-17 の手順 5）：EGR 率（E-EG01．分母が正でなければ None），弁を通った質量 [kg]（符号つき），全気筒の吸気弁を通った質量 [kg]．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EgrRecord {
+    pub x_egr: Option<f64>,
+    pub m_egr: f64,
+    pub m_in: f64,
 }
 
 /// 体積効率の基準（E-A08．S-13 の手順 3）：大気の密度と，サージタンクの容積の番号（その密度のサイクルの時間の平均を使う）．
@@ -287,6 +304,11 @@ pub struct System {
     ex_acc0: [f64; 3],
     ex_next: f64,
     ex_series: std::collections::VecDeque<ExhaustRecord>,
+    /// EGR（S-17）：測る所，積算 [∮ṁ_EGR dt，Σ∮ṁ_in dt] とステップの初めの値，記録
+    egr_probe: Option<EgrProbe>,
+    egr_acc: [f64; 2],
+    egr_acc0: [f64; 2],
+    egr_series: std::collections::VecDeque<EgrRecord>,
 }
 
 impl System {
@@ -303,7 +325,10 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe } = parts;
+        if egr_probe.is_some_and(|e| e.pipe >= pipes.len()) {
+            return Err(SystemError::Config("EGR 率を測る管の番号が無い"));
+        }
         if let Some(x) = exhaust_limit {
             if !(x.pipe < pipes.len() && x.t_lim > 0.0 && x.phi_set > 0.0 && x.phi_max >= x.phi_set && x.k_t >= 0.0 && x.k_t.is_finite()) {
                 return Err(SystemError::Config("排気の温度の制限：管の番号，上限（正），当量比の上限（設定の値以上），ゲイン（0 以上）"));
@@ -464,7 +489,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default() };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default() };
         if let Some(en) = s.engine {
             s.rot = [en.theta0, en.omega(), 0.0];
             s.ex_next = en.theta0 + crate::engine::CYCLE;
@@ -573,6 +598,31 @@ impl System {
     pub fn set_dyno(&mut self, dyno: Dyno) {
         if let Some(d) = self.engine.as_mut().and_then(|e| e.dynamics.as_mut()) {
             d.dyno = dyno;
+        }
+    }
+    /// サイクルごとの EGR の記録（古い順．S-17 の手順 5）．
+    pub fn egr_series(&self) -> impl Iterator<Item = &EgrRecord> {
+        self.egr_series.iter()
+    }
+    /// 容積につないだ管端の開口の比（S-17 の手順 3）．容積につないだ端でなければ None．
+    pub fn link_psi(&self, pipe: usize, left: bool) -> Option<f64> {
+        match self.links.get(pipe)?[if left { 0 } else { 1 }] {
+            Link::Volume { psi, .. } => Some(psi),
+            _ => None,
+        }
+    }
+    /// 容積につないだ管端の開口の比を変える（弁．次のステップから使う．S-17 の手順 3）．0〜1 の有限の値でないか，容積につないだ端でなければ誤りを返し，何も変えない．
+    pub fn set_link_psi(&mut self, pipe: usize, left: bool, psi: f64) -> Result<(), SystemError> {
+        if !(psi.is_finite() && (0.0..=1.0).contains(&psi)) {
+            return Err(SystemError::Config("開口の比は 0 以上 1 以下の有限の値"));
+        }
+        let side = if left { 0 } else { 1 };
+        match self.links.get_mut(pipe).map(|l| &mut l[side]) {
+            Some(Link::Volume { psi: p, .. }) => {
+                *p = psi;
+                Ok(())
+            }
+            _ => Err(SystemError::Config("開口の比を変えられるのは，容積につないだ管端だけ")),
         }
     }
     /// 排気の温度の制限の設定，今の目標の当量比 φ_t，サイクルごとの記録（古い順．S-16 の手順 7）．
@@ -724,6 +774,7 @@ impl System {
         self.rot = self.rot_saved;
         self.rot_acc = self.rot_acc0;
         self.ex_acc = self.ex_acc0;
+        self.egr_acc = self.egr_acc0;
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -760,6 +811,7 @@ impl System {
         self.rot_saved = self.rot;
         self.rot_acc0 = self.rot_acc;
         self.ex_acc0 = self.ex_acc;
+        self.egr_acc0 = self.egr_acc;
         let mut dt = dt_max;
         // 気化（E-I03）は時定数 τ_ev の減衰なので，刻みを τ_ev 以下にする（RK3 の安定の範囲．小さい τ_ev を設定しても振動しない）
         for c in &self.cyls {
@@ -777,7 +829,7 @@ impl System {
         let w0 = self.rot[1];
         if let (Some(en), true) = (self.engine, w0 > 0.0) {
             dt = dt.min(en.dtheta_max / w0); // S-08 の手順 6
-            if self.ex_limit.is_some() {
+            if self.ex_limit.is_some() || self.egr_probe.is_some() {
                 let d = self.ex_next - self.rot[0];
                 if d > 1e-6 * en.dtheta_max {
                     dt = dt.min(d / w0);
@@ -890,6 +942,11 @@ impl System {
                     self.ex_acc[1] += wgt * dt * m;
                     self.ex_acc[2] += wgt * dt * m.abs();
                 }
+                // EGR の弁を通る質量流量の積算（E-EG01 の分子．その端から管の外へ出る向きが正）
+                if let Some(x) = self.egr_probe.filter(|x| x.pipe == i) {
+                    let (f, area) = self.pipes[i].end_flux_value(x.left);
+                    self.egr_acc[0] += wgt * dt * if x.left { -area * f.m } else { area * f.m };
+                }
                 // (c) 管端の流束を，向きを反転して容積に足す（E-V01〜E-V03．容積へ入る向きが正）
                 for side in 0..2 {
                     if let Link::Volume { index, .. } = self.links[i][side] {
@@ -915,6 +972,7 @@ impl System {
                         c.acc.hv += wgt * dt * sgn * f.e;
                         let w = wgt * dt * sgn;
                         if intake {
+                            self.egr_acc[1] += w * f.m; // E-EG01 の分母
                             c.acc.m_intake += w * f.m;
                             c.acc.m_a_in += w * f.y[0]; // E-I05 の分母
                             c.acc.back_in += (-w * f.m).max(0.0);
@@ -995,16 +1053,29 @@ impl System {
         self.steps += 1;
         let _ = omega;
         self.cycle_records(theta_start, self.rot[0], dt);
-        // 排気の温度の制限：サイクルの区切り（θ0 + 4πk）で目標の当量比を更新する（E-N02．S-16 の手順 3）
-        if let (Some(x), Some(en)) = (self.ex_limit, self.engine) {
+        // 系のサイクルの区切り（θ0 + 4πk）
+        if let (true, Some(en)) = (self.ex_limit.is_some() || self.egr_probe.is_some(), self.engine) {
             if self.rot[0] >= self.ex_next - 1e-6 * en.dtheta_max {
-                let t_ex = exhaust_mean(self.ex_acc[0], self.ex_acc[1], self.ex_acc[2]);
-                self.phi_t = phi_target_update(&x, self.phi_t, t_ex);
-                if self.ex_series.len() == crate::cylinder::N_REC {
-                    self.ex_series.pop_front();
+                // 排気の温度の制限：目標の当量比を更新する（E-N02．S-16 の手順 3）
+                if let Some(x) = self.ex_limit {
+                    let t_ex = exhaust_mean(self.ex_acc[0], self.ex_acc[1], self.ex_acc[2]);
+                    self.phi_t = phi_target_update(&x, self.phi_t, t_ex);
+                    if self.ex_series.len() == crate::cylinder::N_REC {
+                        self.ex_series.pop_front();
+                    }
+                    self.ex_series.push_back(ExhaustRecord { t_ex, phi_t: self.phi_t });
+                    self.ex_acc = [0.0; 3];
                 }
-                self.ex_series.push_back(ExhaustRecord { t_ex, phi_t: self.phi_t });
-                self.ex_acc = [0.0; 3];
+                // EGR 率（E-EG01．S-17 の手順 4）：分母が正でなければ「無い」
+                if self.egr_probe.is_some() {
+                    let [m_egr, m_in] = self.egr_acc;
+                    let x_egr = (m_in > 0.0 && m_in.is_finite() && m_egr.is_finite()).then(|| m_egr / m_in); // E-EG01
+                    if self.egr_series.len() == crate::cylinder::N_REC {
+                        self.egr_series.pop_front();
+                    }
+                    self.egr_series.push_back(EgrRecord { x_egr, m_egr, m_in });
+                    self.egr_acc = [0.0; 2];
+                }
                 self.ex_next += crate::engine::CYCLE;
             }
         }

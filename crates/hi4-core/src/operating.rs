@@ -54,6 +54,8 @@ pub struct OpResult {
     /// 排気の温度の平均 [K]（E-N01．測っていないか「無い」なら None）と，目標の当量比（制限の設定があるとき．S-16 の手順 7）
     pub t_ex: Option<f64>,
     pub phi_t: Option<f64>,
+    /// EGR 率（E-EG01．測っていないか「無い」なら None．S-17 の手順 5）
+    pub x_egr: Option<f64>,
 }
 
 /// 液体の燃料の低位発熱量 [J/kg]（E-A09 の $H_u$．熱の性質の既定と同じ）．
@@ -133,6 +135,7 @@ pub fn indicators(s: &System, point: OpPoint, converged: bool, cycles: usize) ->
         fmep: r0.w_friction / (n as f64 * vd),
         t_ex: s.exhaust_series().last().and_then(|r| r.t_ex),
         phi_t: s.phi_target(),
+        x_egr: s.egr_series().last().and_then(|r| r.x_egr),
     }
 }
 
