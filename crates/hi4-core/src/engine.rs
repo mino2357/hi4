@@ -41,6 +41,15 @@ impl Geometry {
         let (s, c) = th.sin_cos();
         0.25 * PI * self.bore * self.bore * r * s * (1.0 + r * c / (self.rod * self.rod - r * r * s * s).sqrt()) // E-K06
     }
+    /// E-K04 のピストンの変位の 1 階と 2 階の微分 $x_p' = dx_p/d\theta$，$x_p'' = d^2x_p/d\theta^2$（S-14 の手順 2．慣性のトルク E-D05）．
+    pub fn piston_derivs(&self, th: f64) -> (f64, f64) {
+        let r = 0.5 * self.stroke;
+        let (s, c) = th.sin_cos();
+        let q = (self.rod * self.rod - r * r * s * s).sqrt();
+        let d1 = r * s + r * r * s * c / q;
+        let d2 = r * c + r * r * (c * c - s * s) / q + r.powi(4) * s * s * c * c / (q * q * q);
+        (d1, d2)
+    }
 }
 
 /// カムの位相（設定の一定の値か，回転数と負荷の表）．

@@ -63,13 +63,52 @@ pub struct Engine {
     /// 回転数 [rpm]，初めのクランク角 [rad]，1 ステップのクランク角の上限 [rad]（既定 0.5°），負荷（カムの位相の表に使う）
     pub rpm: f64,
     pub theta0: f64,
+    /// 回転数が自由な運転（S-14）．`None` なら回転数を一定に保つ（`rpm` は初めの回転数）
+    pub dynamics: Option<Dynamics>,
     pub dtheta_max: f64,
     pub load: f64,
 }
 
+/// 回転数が自由な運転の設定（S-14．E-D03〜E-D08）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dynamics {
+    /// クランク軸まわりの慣性モーメント [kg·m²]（既定 0.17），1 気筒の往復質量 [kg]（既定 0.5），クランクケースの圧力 [Pa]（既定 101.325 kPa）
+    pub inertia: f64,
+    pub m_rec: f64,
+    pub p_cc: f64,
+    /// 摩擦平均有効圧の定数（E-D06．既定 13.7 kPa，0.005，16.2 kPa·s/m）
+    pub f0: f64,
+    pub f1: f64,
+    pub f2: f64,
+    pub dyno: Dyno,
+}
+
+/// 動力計（E-D07）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dyno {
+    /// 回転数を保つ制御（目標 [rpm]，比例と積分のゲイン．既定 1.91 N·m·s/rad，5.73 N·m/rad）
+    Speed { rpm: f64, kp: f64, ki: f64 },
+    /// トルクを与える [N·m]
+    Torque(f64),
+}
+
+impl Dyno {
+    /// 回転数を保つ制御（既定のゲイン）．
+    pub fn speed(rpm: f64) -> Self {
+        Dyno::Speed { rpm, kp: 1.91, ki: 5.73 }
+    }
+}
+
+impl Dynamics {
+    pub fn new(dyno: Dyno) -> Self {
+        Dynamics { inertia: 0.17, m_rec: 0.5, p_cc: 101_325.0, f0: 13.7e3, f1: 0.005, f2: 16.2e3, dyno }
+    }
+}
+
 impl Engine {
+    /// 回転数を一定に保つ運転（E-D02）．
     pub fn new(rpm: f64) -> Self {
-        Engine { rpm, theta0: 0.0, dtheta_max: 0.5f64.to_radians(), load: 0.0 }
+        Engine { rpm, theta0: 0.0, dtheta_max: 0.5f64.to_radians(), load: 0.0, dynamics: None }
     }
     fn omega(&self) -> f64 {
         self.rpm * std::f64::consts::PI / 30.0
@@ -181,6 +220,14 @@ pub struct System {
     produced0: [f64; 2],
     /// 体積効率の基準（S-13）
     eta_ref: Option<EtaRef>,
+    /// 回転の状態量 [θ，ω，I_T]（S-14 の手順 1），段の初めの値，右辺，ステップの初めの値
+    rot: [f64; 3],
+    rot0: [f64; 3],
+    rot_k: [f64; 3],
+    rot_saved: [f64; 3],
+    /// 回転の積算（作ってから．段の重みで）：∫ω dt，∫T_g ω dt，∫T_f ω dt，∫T_L ω dt と，ステップの初めの値
+    rot_acc: [f64; 4],
+    rot_acc0: [f64; 4],
 }
 
 impl System {
@@ -353,7 +400,10 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 4], rot_acc0: [0.0; 4] };
+        if let Some(en) = s.engine {
+            s.rot = [en.theta0, en.omega(), 0.0];
+        }
         s.volume_states().map_err(|i| SystemError::Volume { name: s.vols[i].cfg.name.clone(), time: 0.0 })?;
         Ok(s)
     }
@@ -433,7 +483,32 @@ impl System {
     }
     /// クランク角 [rad]（第 1 気筒の圧縮上死点が 0）．
     pub fn theta(&self) -> f64 {
-        self.engine.map(|e| e.theta0 + e.omega() * self.t).unwrap_or(0.0)
+        if self.engine.is_some() { self.rot[0] } else { 0.0 }
+    }
+    /// 角速度 [rad/s]（S-14）．
+    pub fn omega(&self) -> f64 {
+        if self.engine.is_some() { self.rot[1] } else { 0.0 }
+    }
+    /// 回転の積算（作ってから．段の重みで）：∫ω dt [rad]，∫T_g ω dt，∫T_f ω dt，∫T_L ω dt [J]（S-14 の手順 9）．
+    pub fn rotation_totals(&self) -> [f64; 4] {
+        self.rot_acc
+    }
+    /// 回転の運動エネルギー $\tfrac12 I\omega^2 + \sum_n \tfrac12 m_{rec}(x'_n\omega)^2$ [J]（回転数が自由なとき．S-14 のテスト 6）．
+    pub fn kinetic_energy(&self) -> f64 {
+        let Some(d) = self.engine.and_then(|e| e.dynamics) else { return 0.0 };
+        let w = self.rot[1];
+        let mut ke = 0.5 * d.inertia * w * w;
+        for c in &self.cyls {
+            let (x1, _) = c.cfg.geom.piston_derivs(self.rot[0] - c.cfg.offset);
+            ke += 0.5 * d.m_rec * (x1 * w) * (x1 * w);
+        }
+        ke
+    }
+    /// 動力計の制御を替える（回転数が自由なとき．S-14 の手順 7）．
+    pub fn set_dyno(&mut self, dyno: Dyno) {
+        if let Some(d) = self.engine.as_mut().and_then(|e| e.dynamics.as_mut()) {
+            d.dyno = dyno;
+        }
     }
     /// 負荷（カムの位相の表に使う）を変える．
     pub fn set_load(&mut self, load: f64) {
@@ -513,9 +588,8 @@ impl System {
     }
 
     /// 気筒の状態をクランク角 `theta` で求め，弁につないだ管端の容器の値にする（S-08 の手順 4）．2 ゾーンで弁が開いていれば 1 ゾーンに混ぜる．
-    fn cylinder_states(&mut self, theta: f64) -> Result<(), usize> {
+    fn cylinder_states(&mut self, theta: f64, omega: f64) -> Result<(), usize> {
         let Some(en) = self.engine else { return Ok(()) };
-        let omega = en.omega();
         for (i, c) in self.cyls.iter_mut().enumerate() {
             let th = theta - c.cfg.offset;
             let open = |v: &crate::engine::Valve| v.lift(th, v.phase.value(en.rpm, en.load)) > 0.0;
@@ -572,6 +646,8 @@ impl System {
         }
         self.qwall = self.qwall0;
         self.produced = self.produced0;
+        self.rot = self.rot_saved;
+        self.rot_acc = self.rot_acc0;
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -605,24 +681,34 @@ impl System {
             c.inj_on0 = c.inj_on;
             c.inj_sum0 = c.inj_sum;
         }
+        self.rot_saved = self.rot;
+        self.rot_acc0 = self.rot_acc;
         let mut dt = dt_max;
-        if let Some(en) = self.engine {
-            dt = dt.min(en.dtheta_max / en.omega()); // S-08 の手順 6
+        if let Some(en) = self.engine.as_mut() {
+            // 回転数が自由なら，カムの位相の表に使う回転数は今の回転数
+            if en.dynamics.is_some() {
+                en.rpm = self.rot[1] * 30.0 / std::f64::consts::PI;
+            }
+        }
+        // 刻みの見積もりの角速度（段の初め．0 以下なら角度で刻みを決めない．S-14 の手順 5）
+        let w0 = self.rot[1];
+        if let (Some(en), true) = (self.engine, w0 > 0.0) {
+            dt = dt.min(en.dtheta_max / w0); // S-08 の手順 6
             // 噴射の始まりと終わりでステップがちょうど終わるように（S-11 の手順 2 の 1．丸めの大きさの残りは越えたものとする）
             let (th, tol) = (self.theta(), 1e-6 * en.dtheta_max);
             for c in &self.cyls {
                 if let Some(d) = c.inj_next(th - c.cfg.offset, tol) {
-                    dt = dt.min(d / en.omega());
+                    dt = dt.min(d / w0);
                 }
                 // 燃焼の出来事の角度でもちょうど切る
                 if let Some(d) = c.burn_next(th - c.cfg.offset, tol) {
-                    dt = dt.min(d / en.omega());
+                    dt = dt.min(d / w0);
                 }
                 // 吸気弁の閉じ（サイクルの記録の区切り）でもちょうど切る
                 let iv = &c.cfg.intake;
                 let d = (iv.theta_o + iv.phase.value(en.rpm, en.load) + iv.duration - (th - c.cfg.offset)).rem_euclid(crate::engine::CYCLE);
                 if d > tol {
-                    dt = dt.min(d / en.omega());
+                    dt = dt.min(d / w0);
                 }
             }
         }
@@ -634,7 +720,8 @@ impl System {
             }
         }
         let theta_start = self.theta();
-        let omega = self.engine.map(|e| e.omega()).unwrap_or(0.0);
+        let omega = self.omega();
+        self.rot0 = self.rot;
         // 燃焼の出来事（点火，燃焼の始まり，終わり．S-09）はステップの初めのクランク角で見る
         for i in 0..self.cyls.len() {
             let th = theta_start - self.cyls[i].cfg.offset;
@@ -649,20 +736,20 @@ impl System {
             c.inj_event(th, tol);
             c.q0 = c.q;
         }
-        // SSP-RK3 の段の時刻（t，t + Δt，t + Δt/2）
-        const STAGE_T: [f64; 3] = [0.0, 1.0, 0.5];
+        // SSP-RK3 の段（段のクランク角と角速度は回転の状態量の段の値．回転数が一定なら t，t + Δt，t + Δt/2 の値）
         for (s, &(a, b, wgt)) in crate::pipe::SSP_RK3.iter().enumerate() {
+            let (th_s, om_s) = (self.rot[0], self.rot[1]);
             // (a) 容積と気筒の原始の量，(b) 管端の容器の値
             if let Err(i) = self.volume_states() {
                 let name = self.vols[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
             self.connect();
-            if let Err(i) = self.cylinder_states(theta_start + omega * STAGE_T[s] * dt) {
+            if let Err(i) = self.cylinder_states(th_s, om_s) {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
-            let th_s = theta_start + omega * STAGE_T[s] * dt;
+            self.rotation_rates(th_s, om_s, wgt, dt);
             let en = self.engine;
             for i in 0..self.cyls.len() {
                 let c = &mut self.cyls[i];
@@ -678,7 +765,7 @@ impl System {
                     }
                     None => true,
                 };
-                if c.sources(th, omega, wgt, dt, &self.real, closed).is_err() {
+                if c.sources(th, om_s, wgt, dt, &self.real, closed).is_err() {
                     let name = c.cfg.name.clone();
                     return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
                 }
@@ -744,6 +831,11 @@ impl System {
                     c.q[j] = a * c.q0[j] + b * (c.q[j] + dt * c.k[j]);
                 }
             }
+            // 回転の状態量も同じ係数で（S-14 の手順 1．E-D01〜E-D03，E-D08）．回転数が一定なら ω と I_T は変えない（丸めで ω が動かないように）
+            let n_rot = if self.engine.is_some_and(|e| e.dynamics.is_some()) { 3 } else { 1 };
+            for j in 0..n_rot {
+                self.rot[j] = a * self.rot0[j] + b * (self.rot[j] + dt * self.rot_k[j]);
+            }
             // (d) 容積を管と同じ係数で更新する
             for v in self.vols.iter_mut() {
                 for j in 0..NQ {
@@ -755,7 +847,7 @@ impl System {
             let name = self.vols[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
         }
-        if let Err(i) = self.cylinder_states(theta_start + omega * dt) {
+        if let Err(i) = self.cylinder_states(self.rot[0], self.rot[1]) {
             let name = self.cyls[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
         }
@@ -800,16 +892,53 @@ impl System {
         }
         self.t += dt;
         self.steps += 1;
-        self.cycle_records(theta_start, theta_start + omega * dt);
+        let _ = omega;
+        self.cycle_records(theta_start, self.rot[0], dt);
         Ok(dt)
     }
 
+    /// 回転の状態量の右辺（S-14 の手順 1〜4，7）．その段の気筒の状態（`cylinder_states` の後）から．段の重み `wgt` で積算する．
+    fn rotation_rates(&mut self, th: f64, w: f64, wgt: f64, dt: f64) {
+        let Some(en) = self.engine else { return };
+        self.rot_k = [w, 0.0, 0.0]; // E-D01，E-D02
+        self.rot_acc[0] += wgt * dt * w;
+        let Some(d) = en.dynamics else { return };
+        // E-D04：ガス圧，E-D05：往復質量の慣性（dω/dt を左辺へまとめた形．S-14 の手順 2），E-D06：摩擦
+        let (mut tg, mut i_eff, mut t_in) = (0.0, d.inertia, 0.0);
+        let mut fmep = 0.0;
+        let mut vd = 0.0;
+        for c in &self.cyls {
+            let th_n = th - c.cfg.offset;
+            let g = &c.cfg.geom;
+            tg += (c.st.p - d.p_cc) * g.dvdth(th_n); // E-D04
+            let (x1, x2) = g.piston_derivs(th_n);
+            i_eff += d.m_rec * x1 * x1;
+            t_in -= d.m_rec * x2 * x1 * w * w; // E-D05（d²x/dt² の ω² の部分）
+            let p_max = c.last.map(|r| r.p_max).filter(|x| *x > 0.0).unwrap_or(d.p_cc);
+            fmep += d.f0 + d.f1 * p_max + d.f2 * g.stroke * w.abs() / std::f64::consts::PI;
+            vd = g.vd();
+        }
+        let tf = w.signum() * (w != 0.0) as i32 as f64 * vd / (4.0 * std::f64::consts::PI) * fmep; // E-D06（sgn(0) = 0）
+        let (tl, di) = match d.dyno {
+            Dyno::Speed { rpm, kp, ki } => {
+                let err = w - rpm * std::f64::consts::PI / 30.0;
+                (kp * err + self.rot[2], ki * err) // E-D07，E-D08
+            }
+            Dyno::Torque(t) => (t, 0.0),
+        };
+        self.rot_k[1] = (tg + t_in - tf - tl) / i_eff; // E-D03
+        self.rot_k[2] = di;
+        self.rot_acc[1] += wgt * dt * tg * w;
+        self.rot_acc[2] += wgt * dt * tf * w;
+        self.rot_acc[3] += wgt * dt * tl * w;
+    }
+
     /// サイクルの終わりと吸気弁の閉じを見て記録する（S-08 の手順 8．E-Z13）．
-    fn cycle_records(&mut self, th0: f64, th1: f64) {
+    fn cycle_records(&mut self, th0: f64, th1: f64, dt: f64) {
         let Some(en) = self.engine else { return };
         let af_st = self.real.as_ref().map(|g| g.af_st()).unwrap_or(f64::NAN);
+        let (rot_acc, t_now) = (self.rot_acc, self.t);
         // サージタンクの密度（ステップの終わり）と，このステップの時間（体積効率の基準のサイクルの平均．S-13 の手順 3 の 2）
-        let dt = (th1 - th0) / en.omega();
         let rho_tank = self.eta_ref.and_then(|e| e.surge).and_then(|i| self.vols.get(i)).map(|v| v.st.rho);
         let rho_atm = self.eta_ref.map(|e| e.rho_atm).unwrap_or(f64::NAN);
         for c in self.cyls.iter_mut() {
@@ -865,6 +994,10 @@ impl System {
                     knock_stuck: false,
                     eta_v_atm: c.q[YU] / (rho_atm * c.cfg.geom.vd()), // E-A08
                     eta_v_tank: if a.t_rec > 0.0 { c.q[YU] / (a.rho_tank_t / a.t_rec * c.cfg.geom.vd()) } else { f64::NAN },
+                    rpm_mean: (rot_acc[0] - a.rot_start[0]) / (t_now - a.t_start) * 30.0 / std::f64::consts::PI,
+                    w_gas_torque: rot_acc[1] - a.rot_start[1],
+                    w_friction: rot_acc[2] - a.rot_start[2],
+                    w_dyno: rot_acc[3] - a.rot_start[3],
                 };
                 let mut rec = rec;
                 if let Some(cb) = c.cfg.combustion {
@@ -891,6 +1024,8 @@ impl System {
                 let mu = c.q[MU];
                 // 次のサイクルの初め：吸気弁が閉じた時点の量（点火の失火の判定と層流燃焼速度にも使う）
                 c.acc = crate::cylinder::Acc::start(u, a.cycle + 1, c.q[MU] + c.q[MB], (c.q[YU + 2] + c.q[YU + 3]) / mu); // E-Z13
+                c.acc.rot_start = rot_acc;
+                c.acc.t_start = t_now;
                 c.wref = (c.st.p, c.st.v, c.st.t_u); // Woschni の基準（E-Y01）
             }
         }

@@ -398,6 +398,11 @@ pub struct CycleRecord {
     /// 体積効率（E-A08．S-13 の手順 3）：基準が大気の密度，サージタンクのサイクルの平均の密度（基準が無ければ NaN）
     pub eta_v_atm: f64,
     pub eta_v_tank: f64,
+    /// 回転（S-14 の手順 9．系の全体の値をこの気筒の記録の区間で）：平均の回転数 [rpm]，∮T_g dθ，摩擦の仕事，動力計の仕事 [J]
+    pub rpm_mean: f64,
+    pub w_gas_torque: f64,
+    pub w_friction: f64,
+    pub w_dyno: f64,
 }
 
 /// サイクルの系列の分類（S-10 の手順 2．K-79）．
@@ -466,6 +471,9 @@ pub(crate) struct Acc {
     /// サージタンクの密度の時間の積分と時間（体積効率の基準．S-13）
     pub rho_tank_t: f64,
     pub t_rec: f64,
+    /// 記録の初めの回転の積算と時刻
+    pub rot_start: [f64; 4],
+    pub t_start: f64,
 }
 
 impl Acc {
