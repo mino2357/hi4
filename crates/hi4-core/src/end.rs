@@ -219,11 +219,12 @@ pub fn solve_with(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_
             (pick, 0)
         } else {
             let sign_lo = glo.signum();
+            // 挟み込みの割線法（Illinois．S-02 の手順 4）：初めの値は前の段の解．片側の端が続けて残ったら，その端の残差を半分にする．
+            // 端の残差が有限でない（流入の流速の上限を超えた −∞）間は二分法（割線の式に入れない）
             let mut p = if prev_pb > lo && prev_pb < hi { prev_pb } else { 0.5 * (lo + hi) };
+            let (mut flo, mut fhi) = (glo, ghi);
+            let mut side = 0i32;
             let mut it = 0;
-            let mut g_prev = f64::INFINITY;
-            // 続けた Newton の一歩の数と，基準の区間の幅（S-02 の手順 4．Newton の一歩を 3 回続けても区間の幅が基準の半分にならなければ二分法）
-            let (mut n_newton, mut w_ref) = (0, hi - lo);
             loop {
                 it += 1;
                 let (gr, scale) = residual(gas, gv, c, e, p, out);
@@ -238,31 +239,31 @@ pub fn solve_with(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_
                 if it >= MAX_ITER {
                     return Err(EndFail::NotConverged);
                 }
-                if gr.signum() == sign_lo { lo = p } else { hi = p }
-                // 挟み込みを保つ Newton 法：一歩が区間を出るか，残差が半分に減らないときは二分法
-                let h = 1e-7 * p;
-                let d = (residual(gas, gv, c, e, p + h, out).0 - residual(gas, gv, c, e, p - h, out).0) / (2.0 * h);
-                let pn = p - gr / d;
-                let mut newton = pn > lo && pn < hi && d.is_finite() && gr.abs() < 0.5 * g_prev;
-                if newton {
-                    n_newton += 1;
-                    if n_newton > 3 {
-                        if hi - lo > 0.5 * w_ref {
-                            newton = false;
-                        } else {
-                            w_ref = hi - lo;
-                            n_newton = 1;
-                        }
+                if gr.signum() == sign_lo {
+                    lo = p;
+                    flo = gr;
+                    if side == 1 {
+                        fhi *= 0.5;
                     }
-                }
-                if newton {
-                    p = pn;
+                    side = 1;
                 } else {
-                    w_ref = 0.5 * (hi - lo);
-                    n_newton = 0;
-                    p = 0.5 * (lo + hi);
+                    hi = p;
+                    fhi = gr;
+                    if side == -1 {
+                        flo *= 0.5;
+                    }
+                    side = -1;
                 }
-                g_prev = gr.abs();
+                p = if flo.is_finite() && fhi.is_finite() && fhi != flo {
+                    let x = (lo * fhi - hi * flo) / (fhi - flo);
+                    if x > lo && x < hi { x } else { 0.5 * (lo + hi) }
+                } else {
+                    0.5 * (lo + hi)
+                };
+                if hi - lo <= 1e-13 * hi {
+                    // 区間が閉じた：端のうち残差の小さい方を次に評価して止める
+                    p = if flo.abs() < fhi.abs() { lo } else { hi };
+                }
             }
         }
     };
