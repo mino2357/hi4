@@ -40,7 +40,7 @@ pub struct Combustion {
     pub phi_m: f64,
     pub t_ref: f64,
     pub p_ref: f64,
-    /// 種を作る Wiebe の燃えた割合（これに達したステップの初めに，その時点の x_b の大きさの種を作る．案：1e-3．利用者に確かめる）
+    /// 種を作る Wiebe の燃えた割合（これに達したステップの初めに，その時点の x_b の大きさの種を作る．S-09 の手順 2．既定 1e-3）
     pub seed: f64,
 }
 
@@ -127,6 +127,8 @@ pub struct BurnState {
     pub merge_residual: (f64, f64),
     /// 未燃部が 1200 K を超えた（S-09 の手順 9）
     pub hot_unburned: bool,
+    /// 2 ゾーンの間の，RK のすべての段の状態での既燃部の温度の最大（S-09 のテスト 8．種の直後の跳ねを見る）
+    pub t_b_max: f64,
 }
 
 /// 既燃部の初めの状態（テストで初めから 2 ゾーンを置くとき）．
@@ -417,7 +419,7 @@ impl Cylinder {
                     let mut out = None;
                     let mut last = (f64::INFINITY, 0.0, 0.0, 0.0);
                     for _ in 0..60 {
-                        let (Ok(pr), Ok(sv)) = (rg.props(t, rhou, &yu, &mut wu), rg.entropy(t, rhou, &yu, &mut wu)) else { break };
+                        let (Ok(pr), Ok(sv)) = (rg.props(t, rhou, &yu, &mut wu), rg.entropy(t, rhou, &yu, &mut wu)) else { break }; // E-R07（未燃部は拘束した平衡）
                         let dt = (sv - s_target) / (pr.cv / t);
                         let tn = (t - dt).clamp(200.0, 4000.0);
                         // 止める条件：一歩が温度の 1e-12（比エントロピーの値の丸めの雑音で，それより小さくはならない）
@@ -441,6 +443,7 @@ impl Cylinder {
             let (tb, rb) = match real {
                 None => (gas.temperature(eb), gas.r),
                 Some(rg) => match rg.temperature(rhob, eb, &yb, tb0, &mut wb) {
+                    // E-R08（既燃部は拘束した平衡．CO と NO は運ぶ値）
                     Ok((t, pr)) => (t, pr.r),
                     Err(_) => return (f64::NEG_INFINITY, [0.0; 6]),
                 },
@@ -607,6 +610,7 @@ impl Cylinder {
             self.q[MU] = (1.0 - eps) * m;
             self.q[MB] = eps * m;
             self.q[SU] = (1.0 - eps) * m * s;
+            // E-Z11：U を変えないので，既燃部の比 enthalpy は 2 ゾーンの方程式から h_u + O(ε) になる
             self.st.two = true;
             self.st.t_b = 0.0;
             self.burn.phase = 2;
@@ -621,6 +625,9 @@ impl Cylinder {
         let st = self.st;
         if st.t_u > 1200.0 && self.burn.phase == 2 {
             self.burn.hot_unburned = true;
+        }
+        if st.two {
+            self.burn.t_b_max = self.burn.t_b_max.max(st.t_b);
         }
         self.acc.p_max = self.acc.p_max.max(st.p);
         if let Some(w) = self.cfg.wall {

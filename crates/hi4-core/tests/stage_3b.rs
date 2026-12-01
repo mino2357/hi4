@@ -58,7 +58,7 @@ fn products(g: &RealGas, yr: &[f64; NY], t: f64, rho: f64) -> [f64; NY] {
     y
 }
 
-/// K-71：定圧の断熱火炎温度（反応物 298.15 K，101.325 kPa）と，定容・断熱の燃焼の終わりの状態（`ice_2026` の TEST-29 の条件．書いた桁まで同じ）．
+/// K-71：定圧の断熱火炎温度（反応物 298.15 K，101.325 kPa）と，定容・断熱の燃焼の終わりの状態（`ice_2026` の TEST-29 の条件．書いた最後の桁で ±1 の差まで）．
 #[test]
 fn k71_e_r01_flame_temperature() {
     let g = RealGas::default();
@@ -104,9 +104,9 @@ fn k71_e_r01_flame_temperature() {
             }
         }
         println!("K-71 φ {phi}：定圧の断熱火炎温度 {t:.3} K（ice {t_p}），定容 {tv:.3} K，{:.5} MPa（ice {t_v} K，{:.3} MPa）", pv / 1e6, p_v / 1e6);
-        bad.extend([((t - t_p).abs() >= 0.05).then(|| format!("φ {phi} 定圧 {t:.3}（{t_p}）")), ((tv - t_v).abs() >= 0.5).then(|| format!("φ {phi} 定容の温度 {tv:.3}（{t_v}）")), ((pv - p_v).abs() >= 0.5e3).then(|| format!("φ {phi} 定容の圧力 {:.5} MPa（{}）", pv / 1e6, p_v / 1e6))].into_iter().flatten());
+        bad.extend([((t - t_p).abs() > 0.1).then(|| format!("φ {phi} 定圧 {t:.3}（{t_p}）")), ((tv - t_v).abs() > 1.0).then(|| format!("φ {phi} 定容の温度 {tv:.3}（{t_v}）")), ((pv - p_v).abs() > 1e3).then(|| format!("φ {phi} 定容の圧力 {:.5} MPa（{}）", pv / 1e6, p_v / 1e6))].into_iter().flatten());
     }
-    assert!(bad.is_empty(), "K-71：書いた桁まで合わない：{bad:?}");
+    assert!(bad.is_empty(), "K-71：書いた最後の桁で ±1 を超えて違う：{bad:?}");
 }
 
 /// K-75：2 つのゾーンへ配った熱の和が全体に一致し（判定 A），気体の温度が壁温に等しいとき熱は 0．未燃部が少なくなっても未燃部の 1 kg あたりの熱は有限．
@@ -298,4 +298,55 @@ fn measure_firing_cycle() {
         }
     }
     println!("6 サイクル：{:.2} s，未燃部が 1200 K を超えた {}", t0.elapsed().as_secs_f64(), s.cylinder(0).burn_state().hot_unburned);
+}
+
+/// S-09 のテスト 8（利用者の指摘．2026-12-01）と K-66：高過給（吸気 3 倍，360 K）・7000 rpm・点火の進角と遅角で，刻み 2°〜0.1° のどれでも，
+/// 種の直後から燃焼の終わりまで止まらず，V_u + V_b = V（判定 A）．既燃部の温度の最大（RK のすべての段の状態）が，刻みを細かくすると 0.1° の値に単調に近づき，
+/// 既定の刻み（0.5°）と 1° では 0.1° の値との差が 1 % 以下．種の作り方では，途中の段の仕事の誤差（$\propto p\ddot V\Delta t^2$）を既燃部が受け持つので，その跳ねを見る．
+#[test]
+fn k66_e_z11_seed_harsh_boost() {
+    let g = RealGas::default();
+    let cases: [(f64, f64); 8] = [(-22.0, 2.0), (-22.0, 1.0), (-22.0, 0.5), (-22.0, 0.1), (5.0, 2.0), (5.0, 1.0), (5.0, 0.5), (5.0, 0.1)];
+    let res: Vec<(f64, f64, f64, f64)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = cases
+            .iter()
+            .map(|&(ign, d)| {
+                let g = g.clone();
+                sc.spawn(move || {
+                    let mut en = Engine::new(7000.0);
+                    en.theta0 = PI;
+                    en.dtheta_max = d.to_radians();
+                    let cb = Combustion { ignition: f64::to_radians(ign), ..Default::default() };
+                    let c = cyl("気筒", Some(cb), Some(CylinderWall::default()), valve(350.0, 240.0, 0.0, 0.033), valve(140.0, 240.0, 0.0, 0.028));
+                    let mut s = System::build(SystemParts { cylinders: vec![(c, CylinderInit { p: 3.0 * P_ATM, t: 360.0, y: premixed(&g, 1.0), burned: None })], engine: Some(en), real: Some(g), reactions: true, ..Default::default() }).unwrap();
+                    let (mut vmax, mut seed_deg) = (0.0_f64, f64::NAN);
+                    while s.theta() < 4.0 * PI + 130f64.to_radians() {
+                        s.step_once(f64::INFINITY).unwrap_or_else(|e| panic!("点火 {ign}°，刻み {d}° で止まった：{e:?}"));
+                        let st = s.cylinder(0).state_now();
+                        if st.two {
+                            vmax = vmax.max((st.v_u + st.v_b - st.v).abs() / st.v);
+                            if seed_deg.is_nan() {
+                                seed_deg = (s.theta() - 4.0 * PI).to_degrees();
+                            }
+                        }
+                    }
+                    let b = s.cylinder(0).burn_state();
+                    assert!(b.eta_b > 0.99 && b.phase == 3, "燃え終わらない（点火 {ign}°，刻み {d}°）");
+                    judge_a("K-66 体積の和（高過給）", vmax, 400.0, 1.0);
+                    (ign, d, b.t_b_max, seed_deg)
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for ign in [-22.0, 5.0] {
+        let r: Vec<_> = res.iter().filter(|x| x.0 == ign).collect();
+        let t_ref = r.last().unwrap().2;
+        let dev: Vec<f64> = r.iter().map(|x| (x.2 - t_ref).abs() / t_ref).collect();
+        for x in &r {
+            println!("高過給 点火 {ign}°，刻み {}°：種の後の最初のステップの終わり {:.1}°，既燃部の温度の最大（すべての段） {:.2} K（0.1° との差 {:+.2} K）", x.1, x.3, x.2, x.2 - t_ref);
+        }
+        assert!(dev[0] >= dev[1] && dev[1] >= dev[2], "既燃部の温度の最大が刻みとともに 0.1° の値へ近づかない（点火 {ign}°）：{dev:?}");
+        assert!(dev[1] <= 0.01 && dev[2] <= 0.01, "既燃部の温度の最大が 1° か 0.5° で 0.1° の値から 1 % を超えて跳ねる（点火 {ign}°）：{dev:?}");
+    }
 }

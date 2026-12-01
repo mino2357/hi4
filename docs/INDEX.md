@@ -186,7 +186,7 @@
 | S-06 | 段階 2b：合流部と分岐 | 承認（2026-11-30） | R-08 | – | `spec/S-06.md`（3713） | 10821 |
 | S-07 | 段階 2c：触媒の担体，消音器，壁温 | 承認（2026-11-30） | R-09 R-10 | – | `spec/S-07.md`（4048） | 10046 |
 | S-08 | 段階 3a：燃焼なしの筒内（幾何，弁，可変バルブタイミング，筒内の気体） | 承認（2026-11-30） | R-11 R-12 | – | `spec/S-08.md`（4187） | 18429 |
-| S-09 | 段階 3b：燃焼，既燃部の化学，筒内の壁の熱 | 承認（2026-11-30） | R-12 R-13 | – | `spec/S-09.md`（5259） | 24590 |
+| S-09 | 段階 3b：燃焼，既燃部の化学，筒内の壁の熱 | 承認（2026-11-30） | R-12 R-13 | – | `spec/S-09.md`（6103） | 25434 |
 
 ## 7. そのほかのファイル
 
@@ -217,7 +217,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 5895 |
+| `docs/changes/2026-11-29-handover.md` | 6337 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -236,4 +236,4 @@
 | `docs/changes/2026-11-30-impl-stage2c.md` | 3650 |
 | `docs/changes/2026-11-30-review-gemini-3.md` | 5408 |
 | `docs/changes/2026-12-01-impl-stage3a.md` | 2891 |
-| `docs/changes/2026-12-01-impl-stage3b.md` | 2406 |
+| `docs/changes/2026-12-01-impl-stage3b.md` | 3760 |
