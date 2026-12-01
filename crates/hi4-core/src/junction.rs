@@ -68,6 +68,10 @@ pub struct Junction {
     dir: [bool; MAX_BRANCH],
     /// 前の評価の，出る枝の流量（内側の区間を，その近くから作る．速さのため）
     m_last: [f64; MAX_BRANCH],
+    /// 前の解きの，流量の和の p_J についての傾き（外側の 2 つ目の試しの値を割線で決める．速さのため）
+    slope: f64,
+    /// 出る枝ごとの，内側の残差 g の流量についての傾き（内側の 2 つ目の試しの値を割線で決める．速さのため）
+    gslope: [f64; MAX_BRANCH],
 
     /// ステップの初めの値（系が途中で止めたときに戻す．外部のレビュー 3 の P1-6-3）
     saved: Snap,
@@ -85,6 +89,8 @@ struct Snap {
     dir: [bool; MAX_BRANCH],
     stats: JunctionStats,
     m_last: [f64; MAX_BRANCH],
+    slope: f64,
+    gslope: [f64; MAX_BRANCH],
 }
 
 /// ある $p_J$ での評価の結果．
@@ -108,18 +114,18 @@ const MAX_IT: u32 = 200;
 
 impl Junction {
     pub fn new(cfg: JunctionConfig, branches: Vec<Branch>) -> Self {
-        Junction { cfg, branches, p: 0.0, h: 0.0, y: [0.0; NY], t: 300.0, gamma: 1.4, r: 287.0, stats: JunctionStats::default(), warm: Warm::default(), dir: [false; MAX_BRANCH], m_last: [0.0; MAX_BRANCH], saved: Snap::default() }
+        Junction { cfg, branches, p: 0.0, h: 0.0, y: [0.0; NY], t: 300.0, gamma: 1.4, r: 287.0, stats: JunctionStats::default(), warm: Warm::default(), dir: [false; MAX_BRANCH], m_last: [0.0; MAX_BRANCH], slope: 0.0, gslope: [0.0; MAX_BRANCH], saved: Snap::default() }
     }
 
     /// ステップの初めの状態を写す．
     pub fn save(&mut self) {
-        self.saved = Snap { p: self.p, h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, dir: self.dir, stats: self.stats, m_last: self.m_last };
+        self.saved = Snap { p: self.p, h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, dir: self.dir, stats: self.stats, m_last: self.m_last, slope: self.slope, gslope: self.gslope };
     }
 
     /// ステップの初めの状態に戻す．
     pub fn restore(&mut self) {
         let s = self.saved;
-        (self.p, self.h, self.y, self.t, self.gamma, self.r, self.dir, self.stats, self.m_last) = (s.p, s.h, s.y, s.t, s.gamma, s.r, s.dir, s.stats, s.m_last);
+        (self.p, self.h, self.y, self.t, self.gamma, self.r, self.dir, self.stats, self.m_last, self.slope, self.gslope) = (s.p, s.h, s.y, s.t, s.gamma, s.r, s.dir, s.stats, s.m_last, s.slope, s.gslope);
     }
 
     /// 初めの値：枝の端のセルの圧力の平均と，最初の枝の端のセルの気体．
@@ -166,7 +172,9 @@ impl Junction {
             let e0 = ev(self.p, self)?;
             outer += 1;
             let up = e0.s > 0.0;
-            let (mut pa, mut ea, mut d) = (self.p, e0, 1e-4 * self.p);
+            // 2 つ目の試しの値は，前の解きの傾きで割線の 1 歩（傾きが使えなければ幅 1e-4 p）．広げる幅は，その 1 歩の大きさから
+            let step = if self.slope < 0.0 && self.slope.is_finite() { (-e0.s / self.slope).abs() * 1.05 } else { 0.0 };
+            let (mut pa, mut ea, mut d) = (self.p, e0, if step > 1e-12 * self.p && step < 1e-2 * self.p { step } else { 1e-4 * self.p });
             while ea.s != 0.0 {
                 let pb = if up { pa + d } else { pa - d };
                 if !(pb > lo && pb < hi) {
@@ -217,6 +225,8 @@ impl Junction {
             if e.s > 0.0 { (lo, elo) = (self.p, e) } else { (hi, ehi) = (self.p, e) }
         }
         }
+        // 割線を始める区間の傾き（次の解きの 2 つ目の試しの値に使う）
+        let slope_new = if hi > lo { (ehi.s - elo.s) / (hi - lo) } else { f64::NAN };
         // Illinois（挟み込みの割線法）．fl，fh は割線に使う値（片側に偏ったら半分にする）
         let (mut fl, mut fh) = (elo.s, ehi.s);
         let mut side = 0i32;
@@ -291,6 +301,9 @@ impl Junction {
             }
             self.dir[j] = d;
         }
+        if slope_new < 0.0 && slope_new.is_finite() {
+            self.slope = slope_new;
+        }
         self.p = p_best;
         self.h = best.h;
         self.y = best.y;
@@ -314,6 +327,7 @@ impl Junction {
     fn eval(&mut self, p: f64, pipes: &[Pipe], gas: &Gas, real: &Option<RealGas>) -> Result<Eval, Error> {
         let nb = self.branches.len();
         let mut ev = Eval { s: 0.0, abs: 0.0, res: [None; MAX_BRANCH], m: [0.0; MAX_BRANCH], h: self.h, y: self.y, t: self.t, gamma: self.gamma, r: self.r, inner: 0, limited: false };
+        let mut gs_new = self.gslope;
         let area = |b: &Branch| pipes[b.pipe].end_flux_value(b.left).1;
         let mdot = |b: &Branch, r: &EndResult| if b.left { -area(b) * r.flux.m } else { area(b) * r.flux.m };
         // 1．静圧 p の容器として解く．入る枝が決まる
@@ -410,7 +424,10 @@ impl Junction {
                         continue;
                     }
                     let up = g0 < 0.0;
-                    let (mut x, mut gx, mut d) = (mp, g0, 1e-4 * mp.abs());
+                    // 2 つ目の試しの値は，前の傾きで割線の 1 歩（使えなければ幅 1e-4 |m|）
+                    let gs = self.gslope[j];
+                    let step = if gs > 0.0 && gs.is_finite() { (g0 / gs).abs() * 1.05 } else { 0.0 };
+                    let (mut x, mut gx, mut d) = (mp, g0, if step > 1e-12 * mp.abs() && step < 0.5 * mp.abs() { step } else { 1e-4 * mp.abs() });
                     for _ in 0..40 {
                         let y = if up { x + d } else { x - d };
                         if up && y >= 0.0 {
@@ -479,6 +496,9 @@ impl Junction {
             };
             let mut ga = ga0;
             let (mut c, mut gc) = (c0, gc0);
+            if c > a && (gc - ga) / (c - a) > 0.0 {
+                gs_new[j] = (gc - ga) / (c - a);
+            }
             let mut it = 0;
             let mut side = 0i32;
             let best = loop {
@@ -522,6 +542,7 @@ impl Junction {
             ev.abs += ev.m[j].abs();
         }
         self.m_last = ev.m;
+        self.gslope = gs_new;
         Ok(ev)
     }
 }
