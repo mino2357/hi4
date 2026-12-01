@@ -22,6 +22,26 @@ pub struct Duct {
     pub diameter: f64,
 }
 
+/// 外部 EGR の経路（S-17 の手順 1，2．既定の値は推定）：排気管の途中の取り出しの容積から，EGR の管でサージタンクへ戻す．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Egr {
+    /// 取り出しの位置（合流部の出口からの長さ [m]．既定 0.2），取り出しの容積 [m³]（既定 0.3 L）
+    pub l_take: f64,
+    pub v_take: f64,
+    /// EGR の管（既定 長さ 0.5 m，直径 20 mm）
+    pub pipe: Duct,
+    /// 冷却器（壁の熱の倍率 k_h と壁温 [K]．既定 3，360 K．`None` なら断熱）
+    pub cooler: Option<(f64, f64)>,
+    /// 弁の開口の比 ψ_EGR（EGR の管のサージタンクの側の端．既定 0＝閉じ）
+    pub psi: f64,
+}
+
+impl Default for Egr {
+    fn default() -> Self {
+        Egr { l_take: 0.2, v_take: 0.3e-3, pipe: Duct { length: 0.5, diameter: 0.02 }, cooler: Some((3.0, 360.0)), psi: 0.0 }
+    }
+}
+
 /// 4 気筒の系の設定（S-13 の手順 2．既定の寸法は推定．実機に合わせ込まない）．
 #[derive(Clone, Debug)]
 pub struct Inline4 {
@@ -56,6 +76,8 @@ pub struct Inline4 {
     pub intake_psi: f64,
     /// 排気の温度の制限（S-16．測る所は排気管の合流部の側の端に置き換える）
     pub exhaust_limit: Option<crate::system::ExhaustLimit>,
+    /// 外部 EGR（S-17）．`None` なら経路を置かない
+    pub egr: Option<Egr>,
 }
 
 impl Inline4 {
@@ -83,6 +105,7 @@ impl Inline4 {
             closed_ends: false,
             intake_psi: 1.0,
             exhaust_limit: None,
+            egr: None,
         }
     }
 
@@ -113,7 +136,12 @@ impl Inline4 {
         }
     }
 
+    /// EGR の経路があるときの管の番号（S-17）：排気管の下流の側（取り出しの容積から大気）と，EGR の管（弁は右の端）．
+    pub const PIPE_TAIL: usize = 10;
+    pub const PIPE_EGR: usize = 11;
+
     /// 系を組む．管の番号：0 吸気管，1〜4 ランナ（気筒 1〜4），5〜8 排気の枝管，9 排気管．容積 0 はサージタンク，合流部 0 は排気の合流部．
+    /// EGR の経路があれば，9 は合流部から取り出しの容積（容積 1）まで，10 は取り出しの容積から大気，11 は EGR の管（取り出しの容積からサージタンク）．
     pub fn build(&self) -> Result<System, SystemError> {
         let off = firing_offsets(self.order).ok_or(SystemError::Config("点火の順序は 1〜4 の並べ替え"))?;
         let (p, t) = (self.p_atm, self.t_atm);
@@ -132,7 +160,24 @@ impl Inline4 {
         for b in &self.exhaust_branches {
             pipes.push(mk(b, &Y_AIR));
         }
-        pipes.push(mk(&self.exhaust_pipe, &Y_AIR));
+        let mut volumes = vec![(VolumeConfig { name: "サージタンク".into(), volume: self.surge_volume, wall: None }, VolumeInit { p, t, y: self.y_intake })];
+        match self.egr {
+            None => pipes.push(mk(&self.exhaust_pipe, &Y_AIR)),
+            Some(e) => {
+                if !(e.l_take > 0.0 && e.l_take < self.exhaust_pipe.length && e.v_take > 0.0 && e.psi.is_finite() && (0.0..=1.0).contains(&e.psi)) {
+                    return Err(SystemError::Config("EGR：取り出しの位置は排気管の中，容積は正，弁の開口の比は 0〜1"));
+                }
+                let d = self.exhaust_pipe.diameter;
+                pipes.push(mk(&Duct { length: e.l_take, diameter: d }, &Y_AIR));
+                pipes.push(mk(&Duct { length: self.exhaust_pipe.length - e.l_take, diameter: d }, &Y_AIR));
+                let (mut c, init) = mk(&e.pipe, &Y_AIR);
+                if let Some((kh, tw)) = e.cooler {
+                    c.heat = Some(crate::wall::Heat { kh, tw });
+                }
+                pipes.push((c, init));
+                volumes.push((VolumeConfig { name: "EGR の取り出し".into(), volume: e.v_take, wall: None }, VolumeInit { p, t, y: Y_AIR }));
+            }
+        }
         let atm = |y: [f64; NY]| if self.closed_ends { EndConfig::closed() } else { EndConfig { psi: 1.0, p0: p, t0: t, y0: y } };
         let surge = Link::Volume { index: 0, psi: 1.0 };
         let inlet = if self.closed_ends { EndConfig::closed() } else { EndConfig { psi: self.intake_psi, p0: p, t0: t, y0: self.y_intake } };
@@ -144,7 +189,15 @@ impl Inline4 {
         for k in 0..4 {
             links.push([Link::Cylinder { index: k, intake: false }, Link::Junction { index: 0, phi: 0.0 }]);
         }
-        links.push([Link::Junction { index: 0, phi: PI }, Link::Fixed(atm(Y_AIR))]);
+        match self.egr {
+            None => links.push([Link::Junction { index: 0, phi: PI }, Link::Fixed(atm(Y_AIR))]),
+            Some(e) => {
+                let take = Link::Volume { index: 1, psi: 1.0 };
+                links.push([Link::Junction { index: 0, phi: PI }, take]);
+                links.push([take, Link::Fixed(atm(Y_AIR))]);
+                links.push([take, Link::Volume { index: 0, psi: e.psi }]);
+            }
+        }
         let geom = self.cylinder.geom;
         let cylinders = (0..4)
             .map(|k| {
@@ -164,7 +217,7 @@ impl Inline4 {
         en.dynamics = self.dynamics;
         System::build(SystemParts {
             pipes,
-            volumes: vec![(VolumeConfig { name: "サージタンク".into(), volume: self.surge_volume, wall: None }, VolumeInit { p, t, y: self.y_intake })],
+            volumes,
             junctions: vec![JunctionConfig::new("排気の合流部")],
             cylinders,
             links,
@@ -173,6 +226,7 @@ impl Inline4 {
             reactions: self.reactions,
             eta_ref: Some(EtaRef { rho_atm: self.density(p, t, &Y_AIR), surge: Some(0) }),
             exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: true, ..x }),
+            egr_probe: self.egr.map(|_| crate::system::EgrProbe { pipe: Self::PIPE_EGR, left: false }),
             ..Default::default()
         })
     }

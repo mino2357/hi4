@@ -200,6 +200,9 @@ pub struct Pipe {
     /// 端ごとの，管へ入った質量，全エネルギー，成分の積算（左，右．S-13 の手順 5．大気の端の出入り）
     end_in: [[f64; NV]; 2],
     end_in0: [[f64; NV]; 2],
+    /// 壁から気体へ入った熱の積算 [J]（段の重みで．S-17 の保存の検査）と，ステップの初めの値
+    qw_sum: f64,
+    qw_sum0: f64,
     /// その段の，壁から気体へ入る熱の和 [W]
     qwall: f64,
     /// 壁温（セルごと．E-U01 の状態），ステップの初めの値，右辺，熱容量，外側の面積（S-07）
@@ -377,6 +380,8 @@ impl Pipe {
             inflow0: [0.0; NV],
             end_in: [[0.0; NV]; 2],
             end_in0: [[0.0; NV]; 2],
+            qw_sum: 0.0,
+            qw_sum0: 0.0,
             qwall: 0.0,
             tw,
             tw0: vec![0.0; n],
@@ -426,6 +431,10 @@ impl Pipe {
     /// 管端から入った質量，全エネルギー（壁の熱を含む），成分の積算（運動量の欄は使わない）．保存の検査に使う．
     pub fn inflow(&self) -> [f64; NV] {
         self.inflow
+    }
+    /// 壁から気体へ入った熱の積算 [J]（作ってから．段の重みで）．
+    pub fn wall_heat_total(&self) -> f64 {
+        self.qw_sum
     }
     /// 端（`left`）から管へ入った質量，全エネルギー，成分の積算（運動量の欄は使わない．S-13 の手順 5）．
     pub fn end_inflow(&self, left: bool) -> [f64; NV] {
@@ -503,6 +512,7 @@ impl Pipe {
         self.stats = EndStats::default();
         self.inflow = [0.0; NV];
         self.end_in = [[0.0; NV]; 2];
+        self.qw_sum = 0.0;
         self.produced = [0.0; 2];
     }
 
@@ -877,6 +887,7 @@ impl Pipe {
         self.qout = self.qout0;
         self.inflow = self.inflow0;
         self.end_in = self.end_in0;
+        self.qw_sum = self.qw_sum0;
         let _ = self.primitives();
         self.stopped = Some(e);
         e
@@ -904,6 +915,7 @@ impl Pipe {
         self.qout0 = self.qout;
         self.inflow0 = self.inflow;
         self.end_in0 = self.end_in;
+        self.qw_sum0 = self.qw_sum;
         if let Err(cell) = self.primitives() {
             return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
         }
@@ -940,6 +952,7 @@ impl Pipe {
         let (f0, fnn) = (self.f[0], self.f[n]);
         self.inflow[0] += wgt * dt * (a0 * f0.m - an * fnn.m);
         self.inflow[2] += wgt * dt * (a0 * f0.e - an * fnn.e + self.qwall);
+        self.qw_sum += wgt * dt * self.qwall;
         for k in 0..NY {
             self.inflow[3 + k] += wgt * dt * (a0 * f0.y[k] - an * fnn.y[k]);
         }
