@@ -174,7 +174,7 @@
 
 ## 6. 仕様（S）
 
-状態：案 0，承認 11．仕様を承認できるのは，もとの要件がすべて承認されているときだけ．「案」は利用者の承認の前で，実装のもとにしない．
+状態：案 1，承認 11．仕様を承認できるのは，もとの要件がすべて承認されているときだけ．「案」は利用者の承認の前で，実装のもとにしない．
 
 | 番号 | 題 | 状態 | もとの要件 | 前提 | ファイル | 読む範囲 |
 | :--- | :--- | :--- | :--- | :--- | :--- | ---: |
@@ -189,12 +189,13 @@
 | S-09 | 段階 3b：燃焼，既燃部の化学，筒内の壁の熱 | 承認（2026-11-30） | R-12 R-13 | – | `spec/S-09.md`（6103） | 25434 |
 | S-10 | 段階 3c：サイクル変動（前のサイクルとの決定論的な結合）の記録と分類 | 承認（2026-12-01） | R-14 | S-09 | `spec/S-10.md`（3000） | 18086 |
 | S-11 | 段階 3d：直噴（燃料の噴射と気化）と，scavenging の集計 | 承認（2026-12-01） | R-15 | S-10 | `spec/S-11.md`（3655） | 21875 |
+| S-12 | 段階 3e：ノックの指標と，点火時期の制限 | 案 | R-16 | S-10 | `spec/S-12.md`（2852） | 21275 |
 
 ## 7. そのほかのファイル
 
 | ファイル | 字数 |
 | :--- | ---: |
-| `CLAUDE.md` | 6032 |
+| `CLAUDE.md` | 6323 |
 | `README.md` | 372 |
 | `tools/dev/bench_page.js` | 3598 |
 | `tools/dev/bench_wasm.js` | 1646 |
@@ -208,8 +209,8 @@
 | `tools/dev/model_page.js` | 4537 |
 | `tools/dev/model_selftest.js` | 3025 |
 | `tools/dev/scope.js` | 1401 |
-| `tools/dev/trace.js` | 2311 |
-| `tools/dev/verify.js` | 2082 |
+| `tools/dev/trace.js` | 2436 |
+| `tools/dev/verify.js` | 2807 |
 | `docs/changes/2026-11-27-req-stage1.md` | 4785 |
 | `docs/changes/2026-11-27-scope-decisions.md` | 1568 |
 | `docs/changes/2026-11-28-catalyst.md` | 2241 |
@@ -239,4 +240,4 @@
 | `docs/changes/2026-11-30-review-gemini-3.md` | 5408 |
 | `docs/changes/2026-12-01-impl-stage3a.md` | 2891 |
 | `docs/changes/2026-12-01-impl-stage3b.md` | 4669 |
-| `docs/changes/2026-12-01-impl-stage3c3d.md` | 4622 |
+| `docs/changes/2026-12-01-impl-stage3c3d.md` | 5430 |

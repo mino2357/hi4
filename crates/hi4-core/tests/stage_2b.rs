@@ -163,8 +163,9 @@ fn real_init(g: &RealGas, n: usize, p: f64, t: f64, y: [f64; NY]) -> Vec<Prim> {
 
 /// 保存：向きを扱う合流部に 3 本の閉じた管（6 成分，反応あり）．圧力の差で流れが行き来し，枝の向きが何度も入れ替わる運転で，
 /// 系の全体の質量，全エネルギー，元素，CO と NO の収支が変わらず（判定 A），合流部の解き方が一度も止まらない．
+/// 長い試験（普段の verify では走らせない．npm run verify:long）．合流部の保存は，普段は review3 の `conservation_junction_loss_above_dynamic` で確かめる．
 #[test]
-fn conservation_junction_reversing() {
+fn long_conservation_junction_reversing() {
     let g = RealGas::default();
     let n = 50;
     let mk = || {

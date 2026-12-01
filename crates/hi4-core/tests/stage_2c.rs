@@ -269,10 +269,13 @@ fn transmitted_via(m: f64, klc: f64, cpl: usize, flat: f64, eps: f64, volume: bo
 
 /// K-57 の透過の比の列（波長あたりのセルの数 64，128，256）．6 本の計算（3 つの格子 × 膨張室の有無）はスレッドで並べて走らせる．
 fn k57_series(klc: f64, flat: f64, eps: f64) -> [(f64, f64); 3] {
+    k57_series_with(klc, flat, eps, [64, 128, 256])
+}
+
+fn k57_series_with(klc: f64, flat: f64, eps: f64, cpls: [usize; 3]) -> [(f64, f64); 3] {
     let m: f64 = 4.0;
     let tl = 10.0 * (1.0 + 0.25 * (m - 1.0 / m).powi(2) * klc.sin().powi(2)).log10();
     let exact = 10f64.powf(-tl / 20.0);
-    let cpls = [64, 128, 256];
     let amps: Vec<f64> = std::thread::scope(|sc| {
         let hs: Vec<_> = cpls.iter().flat_map(|&cpl| [m, 1.0].map(|mm| sc.spawn(move || transmitted_junction(mm, klc, cpl, flat, eps)))).collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -321,3 +324,4 @@ fn conservation_area_ratio_limit() {
     cfg.area[10] = cfg.area[5];
     assert!(Pipe::new(cfg, &vec![Prim { rho: 1.2, u: 0.0, p: P_ATM, y: y_air() }; 10]).is_ok());
 }
+
