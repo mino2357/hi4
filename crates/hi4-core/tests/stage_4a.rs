@@ -320,3 +320,14 @@ fn measure_inline4_symmetry_history() {
         println!("サイクル {k}：最高圧力 {:?}，差 {:.2e}，IMEP の差 {:.2e}，燃焼の始まり {:?}", pm.iter().map(|x| format!("{:.4}", x / 1e6)).collect::<Vec<_>>(), sp(&pm), sp(&im), th.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>());
     }
 }
+
+/// 測ること：4 気筒のモータリング 2 サイクルの時間と，排気の合流部の解き方の反復の回数．
+#[test]
+#[ignore]
+fn measure_junction_stats() {
+    let mut s = motoring().build().unwrap();
+    let t0 = std::time::Instant::now();
+    run_cycles(&mut s, 2);
+    let st = s.junction_state(0).2;
+    println!("2 サイクル {:.2} s，解いた {}，外側の平均 {:.2}，内側の平均 {:.2}", t0.elapsed().as_secs_f64(), st.solves, st.outer as f64 / st.solves as f64, st.inner as f64 / st.solves as f64);
+}

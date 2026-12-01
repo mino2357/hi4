@@ -243,4 +243,4 @@
 | `docs/changes/2026-12-01-impl-stage3b.md` | 4669 |
 | `docs/changes/2026-12-01-impl-stage3c3d.md` | 6371 |
 | `docs/changes/2026-12-01-impl-stage3e.md` | 2725 |
-| `docs/changes/2026-12-01-impl-stage4a.md` | 4047 |
+| `docs/changes/2026-12-01-impl-stage4a.md` | 4482 |
