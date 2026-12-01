@@ -203,7 +203,7 @@ fn k93_e_a01_e_a08_steady_start() {
 }
 
 /// K-94（判定 B，次数 1．速い試験）：管の長さを 1/4 にしたモータリングで，セルの幅を 20，10，5 mm にしたとき，各気筒の 2 つ目の吸気弁の閉じまでの記録
-/// （どの気筒も吸気の行程を丸ごと通った後）の体積効率と IMEP が収束する．
+/// （どの気筒も吸気の行程を丸ごと通った後）の体積効率と IMEP が収束する．合格は，次数が 1 − 0.3 以上か，細かい 2 つの格子の差が ε_cyc 以下（S-13 のテスト 5）．
 #[test]
 fn k94_e_a01_e_a08_grid_convergence() {
     let vals: Vec<Vec<[f64; 2]>> = std::thread::scope(|sc| {
@@ -232,9 +232,7 @@ fn k94_e_a01_e_a08_grid_convergence() {
             let order = (d1 / d2).log2();
             let scale = if j == 0 { x[2].abs() } else { 101_325.0 };
             println!("K-94 気筒 {} {name}：{:?}，差 {:.3e} {:.3e}，次数 {order:.2}", n + 1, x, d1 / scale, d2 / scale);
-            if std::env::var("HI4_K94_NOASSERT").is_err() {
-                assert!(order >= 1.0 - 0.3 || d2 <= 1e-6 * scale, "K-94 気筒 {} {name}：次数 {order:.2} が 1 − 0.3 より小さい", n + 1);
-            }
+            assert!(order >= 1.0 - 0.3 || d2 <= EPS_CYC * scale, "K-94 気筒 {} {name}：次数 {order:.2} が 1 − 0.3 より小さく，細かい 2 つの格子の差 {:.2e} が ε_cyc を超える", n + 1, d2 / scale);
         }
     }
 }

@@ -190,7 +190,7 @@
 | S-10 | 段階 3c：サイクル変動（前のサイクルとの決定論的な結合）の記録と分類 | 承認（2026-12-01） | R-14 | S-09 | `spec/S-10.md`（3000） | 18086 |
 | S-11 | 段階 3d：直噴（燃料の噴射と気化）と，scavenging の集計 | 承認（2026-12-01） | R-15 | S-10 | `spec/S-11.md`（3655） | 21875 |
 | S-12 | 段階 3e：ノックの指標と，点火時期の制限 | 承認（2026-12-01） | R-16 | S-10 | `spec/S-12.md`（3987） | 22410 |
-| S-13 | 段階 4a：4 気筒の配列，点火の順序，気筒ごとの指標 | 承認（2026-12-01） | R-18 | S-12 | `spec/S-13.md`（3082） | 26552 |
+| S-13 | 段階 4a：4 気筒の配列，点火の順序，気筒ごとの指標 | 承認（2026-12-01） | R-18 | S-12 | `spec/S-13.md`（3279） | 26749 |
 
 ## 7. そのほかのファイル
 
@@ -221,7 +221,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 7115 |
+| `docs/changes/2026-11-29-handover.md` | 7360 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -243,4 +243,4 @@
 | `docs/changes/2026-12-01-impl-stage3b.md` | 4669 |
 | `docs/changes/2026-12-01-impl-stage3c3d.md` | 6371 |
 | `docs/changes/2026-12-01-impl-stage3e.md` | 2725 |
-| `docs/changes/2026-12-01-impl-stage4a.md` | 3849 |
+| `docs/changes/2026-12-01-impl-stage4a.md` | 4047 |
