@@ -134,7 +134,23 @@ fn k55_e_v02_volume_junction_loss() {
         let bound = 2.0 * closed(n, 1.0).area[0] / n as f64;
         let mut s = joined(vec![(closed(n, 1.0), uniform_init(n, 1.1 * P_ATM, T_ATM)), (closed(n, 1.0), uniform_init(n, 1.1 * P_ATM, T_ATM))], vec![(false, 0.0, src), (true, PI, out)], Form::Volume(4.0 * bound));
         let a = (G * R * T_ATM).sqrt();
-        s.step(300.0 / a).unwrap();
+        // 定常に達したら止める（上限は 300 L/a．全圧の損失の比の 10 L/a ごとの変化が 1e-12 以下）
+        let ratio_of = |s: &System| {
+            let w = s.pipe(0).prim(n - 1);
+            let dynp = 0.5 * w.rho * w.u * w.u;
+            (w.p + dynp - s.volume_state(0).p) / dynp
+        };
+        let (mut t, mut prev) = (0.0, f64::NAN);
+        while t < 300.0 / a {
+            s.step(10.0 / a).unwrap();
+            t += 10.0 / a;
+            let r = ratio_of(&s);
+            if (r - prev).abs() <= 1e-12 {
+                break;
+            }
+            prev = r;
+        }
+        println!("K-55（{n} セル）：{:.0} L/a で定常", t * a);
         let w = s.pipe(0).prim(n - 1);
         let pv = s.volume_state(0).p;
         let dynp = 0.5 * w.rho * w.u * w.u;

@@ -50,18 +50,20 @@ fn di_system(inj: Injection, p_in: f64, premix: bool) -> System {
 
 /// 燃焼の設定を替えた直噴の形．
 fn di_system_comb(inj: Injection, p_in: f64, comb: Combustion) -> System {
-    di_system_full(inj, p_in, false, None, comb)
+    di_system_full(inj, p_in, false, None, comb, N_TEST)
 }
 
 /// `intake` を与えれば吸気弁をそれに替える．
 fn di_system_with(inj: Injection, p_in: f64, premix: bool, intake_valve: Option<Valve>) -> System {
-    di_system_full(inj, p_in, premix, intake_valve, Combustion::default())
+    di_system_full(inj, p_in, premix, intake_valve, Combustion::default(), N_TEST)
 }
 
-fn di_system_full(inj: Injection, p_in: f64, premix: bool, intake_valve: Option<Valve>, comb: Combustion) -> System {
+/// 試験の管のセルの数（小さい容積の決まり K-52 が許す最も粗い大きさ．テストの時間を抑えるため）．測ることは 20．
+const N_TEST: usize = 14;
+
+fn di_system_full(inj: Injection, p_in: f64, premix: bool, intake_valve: Option<Valve>, comb: Combustion, n: usize) -> System {
     let g = RealGas::default();
     let y_in = if premix { premixed(&g, 1.0) } else { Y_AIR };
-    let n = 20;
     let mk = || {
         let mut c = PipeConfig::uniform(air(), n, 0.3, 0.04);
         c.real = Some(g.clone());
@@ -258,7 +260,7 @@ fn k78_k82_e_x02_e_x03_e_i05_steady_trapping_ratio() {
 #[test]
 fn conservation_injection_system() {
     let g = RealGas::default();
-    let n = 20;
+    let n = N_TEST;
     let mk = || {
         let mut c = PipeConfig::uniform(air(), n, 0.3, 0.04);
         c.real = Some(g.clone());
@@ -325,7 +327,7 @@ fn measure_injection() {
             .map(|(name, inj, p_in, premix)| {
                 sc.spawn(move || {
                     let t0 = std::time::Instant::now();
-                    let mut s = di_system(inj, p_in, premix);
+                    let mut s = di_system_full(inj, p_in, premix, None, Combustion::default(), 20);
                     run_cycles(&mut s, 8);
                     let r = s.cylinder(0).last_cycle().unwrap();
                     format!(

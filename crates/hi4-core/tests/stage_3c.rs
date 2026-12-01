@@ -37,8 +37,9 @@ fn cyl(comb: Combustion, wall: bool, lift: f64) -> CylinderConfig {
 }
 
 /// 1 気筒と吸排気の管（各 0.3 m，20 セル．端は容器）．吸気の容器は `p_in`，当量比 `phi` の予混合気．
+/// 試験は管を 14 セルにする（小さい容積の決まり K-52 が許す最も粗い大きさ．テストの時間を抑えるため）．測ることと長い試験は 20 セル．
 fn firing_system(comb: Combustion, p_in: f64, phi: f64) -> System {
-    firing_system_with(comb, p_in, phi, 20, 0.5)
+    firing_system_with(comb, p_in, phi, 14, 0.5)
 }
 
 /// 管のセルの数 `n` と，クランク角の刻みの上限 `dmax` [°] を変えた形（速い試験に使う）．
@@ -145,7 +146,7 @@ fn k77_e_x03_misfire_finite() {
 #[test]
 fn long_k78_premixed_fixed_speed_steady() {
     let comb = Combustion { s_l_fixed: Some(0.8), ..Default::default() };
-    let mut s = firing_system(comb, P_ATM, 1.0);
+    let mut s = firing_system_with(comb, P_ATM, 1.0, 20, 0.5);
     // 初めの記録（サイクル 0）は，始めから最初の吸気弁の閉じまでの部分．完全なサイクル 1〜10 の 10 サイクルまで回す
     run_cycles(&mut s, 11);
     let r: Vec<_> = s.cylinder(0).cycle_series().copied().collect();
@@ -247,7 +248,7 @@ fn measure_cycle_series() {
             .map(|&(name, p_in, phi)| {
                 sc.spawn(move || {
                     let t0 = std::time::Instant::now();
-                    let mut s = firing_system(Combustion::default(), p_in, phi);
+                    let mut s = firing_system_with(Combustion::default(), p_in, phi, 20, 0.5);
                     let omega = 3000.0 * PI / 30.0;
                     let mut err = None;
                     for _ in 0..20 {
@@ -293,7 +294,7 @@ fn k35_e_e02_e_e07_nearly_closed_valve() {
 /// 直す前は 18 サイクル目（0.731 s）に排気弁の管端で止まった．普段の verify では走らせない（npm run verify:long）．K-35 の照合は `k35_e_e02_e_e07_nearly_closed_valve`．
 #[test]
 fn long_k35_firing_20_cycles() {
-    let mut s = firing_system(Combustion::default(), P_ATM, 1.0);
+    let mut s = firing_system_with(Combustion::default(), P_ATM, 1.0, 20, 0.5);
     let omega = 3000.0 * PI / 30.0;
     for k in 0..20 {
         if let Err(e) = s.step(4.0 * PI / omega) {

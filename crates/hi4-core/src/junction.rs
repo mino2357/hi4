@@ -154,7 +154,38 @@ impl Junction {
             inner_total += e.inner as u64;
             Ok(e)
         };
-        let mut elo = ev(lo, self)?;
+        // 前の段の値の近くから区間を作る（速さのため）：前の値で評価し，根の側へ幅 1e-4 p から 4 倍ずつ広げて符号が変わる所を探す．
+        // 広い区間 [pmin/2, 2 pmax] の外に出たら，広い区間から作る（下の形）
+        let mut outer = 0u32;
+        let mut near: Option<(f64, Eval, f64, Eval)> = None;
+        if self.stats.solves > 0 && self.p > lo && self.p < hi {
+            let e0 = ev(self.p, self)?;
+            outer += 1;
+            let up = e0.s > 0.0;
+            let (mut pa, mut ea, mut d) = (self.p, e0, 1e-4 * self.p);
+            while ea.s != 0.0 {
+                let pb = if up { pa + d } else { pa - d };
+                if !(pb > lo && pb < hi) {
+                    break;
+                }
+                let eb = ev(pb, self)?;
+                outer += 1;
+                if (eb.s > 0.0) != up || eb.s == 0.0 {
+                    near = Some(if up { (pa, ea, pb, eb) } else { (pb, eb, pa, ea) });
+                    break;
+                }
+                (pa, ea) = (pb, eb);
+                d *= 4.0;
+            }
+            if ea.s == 0.0 && near.is_none() {
+                near = Some((pa, ea, pa, ea));
+            }
+        }
+        let (mut elo, mut ehi);
+        if let Some((a, ea, b, eb)) = near {
+            (lo, elo, hi, ehi) = (a, ea, b, eb);
+        } else {
+        elo = ev(lo, self)?;
         let mut k = 0;
         while elo.s <= 0.0 {
             lo *= 0.5;
@@ -164,7 +195,7 @@ impl Junction {
                 return Err(Error::Junction("合流部の圧力の区間が見つからない"));
             }
         }
-        let mut ehi = ev(hi, self)?;
+        ehi = ev(hi, self)?;
         k = 0;
         while ehi.s >= 0.0 {
             hi *= 2.0;
@@ -175,11 +206,12 @@ impl Junction {
             }
         }
         // 前の段の値で区間を狭める
-        let mut outer = 2u32;
+        outer += 2;
         if self.p > lo && self.p < hi {
             let e = ev(self.p, self)?;
             outer += 1;
             if e.s > 0.0 { (lo, elo) = (self.p, e) } else { (hi, ehi) = (self.p, e) }
+        }
         }
         // Illinois（挟み込みの割線法）．fl，fh は割線に使う値（片側に偏ったら半分にする）
         let (mut fl, mut fh) = (elo.s, ehi.s);

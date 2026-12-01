@@ -196,3 +196,22 @@ impl SimpleWave {
 pub fn closed(n: usize, length: f64) -> PipeConfig {
     PipeConfig::uniform(air(), n, length, 0.04)
 }
+
+/// 定常に達するまで進める（テストの時間を抑えるため）：`chunk` ずつ進め，`probe` の値の相対の変化が `tol` 以下になったら止める．上限は `t_max`．進めた時間を返す．
+/// 定常の値を使う試験で，決まった長さを回す代わりに使う（止める条件は，判定に使う誤差より十分小さくする）．
+#[allow(dead_code)]
+pub fn run_to_steady(p: &mut Pipe, chunk: f64, t_max: f64, tol: f64, probe: impl Fn(&Pipe) -> f64) -> f64 {
+    let mut t = 0.0;
+    let mut prev = probe(p);
+    while t < t_max {
+        let d = chunk.min(t_max - t);
+        p.step(d).unwrap();
+        t += d;
+        let v = probe(p);
+        if (v - prev).abs() <= tol * v.abs().max(f64::MIN_POSITIVE) {
+            break;
+        }
+        prev = v;
+    }
+    t
+}

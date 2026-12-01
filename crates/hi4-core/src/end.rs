@@ -135,8 +135,8 @@ fn residual(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool) -> 
     (mb - mt, mb.abs() + mt.abs())
 }
 
-/// $u_b = 0$ になる管端の圧力（波の曲線 $u_i - f(p) = 0$ の根）．
-fn rest_pressure(gas: &Gas, c: &Prim) -> Result<f64, EndFail> {
+/// $u_b = 0$ になる管端の圧力（波の曲線 $u_i - f(p) = 0$ の根）．端のセルの状態だけで決まる（容器によらない）．
+pub fn rest_pressure(gas: &Gas, c: &Prim) -> Result<f64, EndFail> {
     let ac = gas.sound(c.rho, c.p);
     if c.u + 2.0 * ac / (gas.gamma - 1.0) <= 0.0 {
         return Err(EndFail::Vacuum);
@@ -170,6 +170,12 @@ pub fn solve_ideal(gas: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64) -> Result<E
 /// 管端を解く．`c` は端のセル（流速は端へ向かう向きが正），`e` は容器．`gas` は端のセルの凍結した比熱比と気体定数，`gv` は容器の値（Q-05）．
 /// `h_out(ρ, p)` は流出の管端の比 enthalpy（生成 enthalpy を含む），`h_in` は容器の比全 enthalpy（E-E08）．
 pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: impl Fn(f64, f64) -> f64, h_in: f64) -> Result<EndState, EndFail> {
+    solve_with(gas, gv, c, e, prev_pb, h_out, h_in, None)
+}
+
+/// `solve` と同じ．`ps` に同じ端のセルの状態で求めた `rest_pressure` の値を渡すと，求め直さない（合流部が同じ段で何度も解くとき）．
+#[allow(clippy::too_many_arguments)]
+pub fn solve_with(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: impl Fn(f64, f64) -> f64, h_in: f64, ps: Option<f64>) -> Result<EndState, EndFail> {
     stub!();
     if !(c.rho.is_finite() && c.u.is_finite() && c.p.is_finite() && e.psi.is_finite() && e.p0.is_finite() && e.t0.is_finite() && h_in.is_finite()) {
         return Err(EndFail::Invalid);
@@ -191,7 +197,10 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
             return Ok(EndState { rho_b: c.rho, u_b: c.u, p_b: c.p, flux: Flux { m, mom: m * c.u + c.p, e: m * h, y: fy }, iters: 0, p_star: c.p, at_edge: false });
         }
     }
-    let ps = rest_pressure(gas, c)?;
+    let ps = match ps {
+        Some(v) => v,
+        None => rest_pressure(gas, c)?,
+    };
     let mut at_edge = false;
     let (p_b, iters) = if e.psi <= 0.0 || ps == e.p0 {
         (ps, 0)

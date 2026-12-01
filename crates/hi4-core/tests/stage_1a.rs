@@ -63,7 +63,9 @@ fn nozzle_error(n: usize) -> f64 {
     cfg.left = vessel(1.0, p0, T_ATM);
     cfg.right = vessel(1.0, P_ATM, T_ATM);
     let mut p = pipe_with(cfg, |_| (rho_of(P_ATM, T_ATM), 0.0, P_ATM, y_air()));
-    p.step(120.0 * l / 347.0).unwrap();
+    // 定常に達したら止める（上限は 120 L/a．中央の流量の 5 L/a ごとの相対の変化が 1e-9 以下．いちばん細かい格子の誤差 1.5e-5 より十分小さい）
+    let t = run_to_steady(&mut p, 5.0 * l / 347.0, 120.0 * l / 347.0, 1e-9, |p| p.prim(n / 2).rho * p.prim(n / 2).u);
+    println!("  K-21 n {n}：{:.0} L/a で定常", t * 347.0 / l);
     let g: f64 = 1.4;
     let c = p.config().clone();
     // 流量は中央のセルの値，よどみの状態は容器
@@ -91,7 +93,7 @@ fn nozzle_error(n: usize) -> f64 {
 /// K-21：先細末広の管の亜音速の定常の流れ（判定 B，次数 2）．
 #[test]
 fn k21_e_p01_e_p02_e_p03_nozzle() {
-    let e = [nozzle_error(25), nozzle_error(50), nozzle_error(100)];
+    let e = std::thread::scope(|sc| [25, 50, 100].map(|n| sc.spawn(move || nozzle_error(n))).map(|h| h.join().unwrap()));
     judge_b("K-21 先細末広の管", e, 2.0, 1e-10);
 }
 
@@ -389,7 +391,9 @@ fn orifice_error(inflow: bool, r: f64, n: usize) -> f64 {
         cfg.right = vessel(psi, r * p0, T_ATM);
     }
     let mut p = pipe_with(cfg, |_| (rho_of(P_ATM, T_ATM), 0.0, P_ATM, y_air()));
-    p.step(240.0 * 0.5 / 347.0).unwrap();
+    // 定常に達したら止める（上限は 240 L/a．流量の 10 L/a ごとの相対の変化が 1e-12 以下）
+    let t = run_to_steady(&mut p, 10.0 * 0.5 / 347.0, 240.0 * 0.5 / 347.0, 1e-12, |p| p.prim(n / 2).rho * p.prim(n / 2).u);
+    println!("  K-33 流入 {inflow}，圧力比 {r}，n {n}：{:.0} L/a で定常", t * 347.0 / 0.5);
     let a = p.config().area[0];
     let w = p.prim(n / 2);
     let m = w.rho * w.u * a;
@@ -489,7 +493,8 @@ fn fanno_error(n: usize) -> f64 {
     cfg.left = vessel(1.0, 1.25 * P_ATM, T_ATM);
     cfg.right = vessel(1.0, P_ATM, T_ATM);
     let mut p = pipe_with(cfg, |_| (rho_of(P_ATM, T_ATM), 0.0, P_ATM, y_air()));
-    p.step(60.0 * l / 347.0).unwrap();
+    // 定常に達したら止める（上限は 60 L/a．流量の 2 L/a ごとの相対の変化が 1e-12 以下）
+    run_to_steady(&mut p, 2.0 * l / 347.0, 60.0 * l / 347.0, 1e-12, |p| p.prim(n - 1).rho * p.prim(n - 1).u);
     let g: f64 = 1.4;
     let (w1, w2) = (p.prim(0), p.prim(n - 1));
     let mach = |w: &Prim| w.u / (g * w.p / w.rho).sqrt();
@@ -510,7 +515,7 @@ fn fanno_error(n: usize) -> f64 {
 /// K-36：摩擦のある一定の断面積の管の定常の流れ（Fanno．判定 B，次数 2）．
 #[test]
 fn k36_e_f03_e_p02_fanno() {
-    let e = [fanno_error(25), fanno_error(50), fanno_error(100)];
+    let e = std::thread::scope(|sc| [25, 50, 100].map(|n| sc.spawn(move || fanno_error(n))).map(|h| h.join().unwrap()));
     judge_b("K-36 Fanno の流れ", e, 2.0, 1e-9);
 }
 
@@ -608,7 +613,7 @@ fn wall_temp_error(n: usize) -> f64 {
 /// K-39：壁温が一定の管の定常の流れの温度の比（判定 B，次数 2）．
 #[test]
 fn k39_e_f05_e_p03_wall_temperature() {
-    let e = [wall_temp_error(25), wall_temp_error(50), wall_temp_error(100)];
+    let e = std::thread::scope(|sc| [25, 50, 100].map(|n| sc.spawn(move || wall_temp_error(n))).map(|h| h.join().unwrap()));
     judge_b("K-39 壁温が一定の管", e, 2.0, 1e-9);
 }
 
@@ -619,7 +624,8 @@ fn rayleigh_error(n: usize) -> f64 {
     cfg.left = vessel(1.0, 1.1 * P_ATM, T_ATM);
     cfg.right = vessel(1.0, P_ATM, T_ATM);
     let mut p = pipe_with(cfg, |_| (rho_of(P_ATM, T_ATM), 0.0, P_ATM, y_air()));
-    p.step(60.0 * l / 347.0).unwrap();
+    // 定常に達したら止める（上限は 60 L/a．流量の 2 L/a ごとの相対の変化が 1e-12 以下）
+    run_to_steady(&mut p, 2.0 * l / 347.0, 60.0 * l / 347.0, 1e-12, |p| p.prim(n - 1).rho * p.prim(n - 1).u);
     let g: f64 = 1.4;
     let cp = 1004.5;
     let (w1, w2) = (p.prim(0), p.prim(n - 1));
@@ -652,7 +658,7 @@ fn rayleigh_error(n: usize) -> f64 {
 /// K-40：熱を加えた一定の断面積の管の定常の流れ（Rayleigh．判定 B，次数 2）．
 #[test]
 fn k40_e_p03_rayleigh() {
-    let e = [rayleigh_error(25), rayleigh_error(50), rayleigh_error(100)];
+    let e = std::thread::scope(|sc| [25, 50, 100].map(|n| sc.spawn(move || rayleigh_error(n))).map(|h| h.join().unwrap()));
     judge_b("K-40 Rayleigh の流れ", e, 2.0, 1e-9);
 }
 
