@@ -38,6 +38,6 @@ pub use junction::{JunctionConfig, JunctionStats};
 pub use cylinder::{classify, ignition_update, BurnState, BurnedInit, Combustion, CycleClass, CycleRecord, IgnState, IgnitionControl, Injection, KnockObs, CylinderConfig, CylinderInit, CylinderState, CylinderWall};
 pub use engine::{firing_offsets, CamPhase, Geometry, Valve};
 pub use layout::{Duct, Inline4};
-pub use system::{steady_start, Engine, EtaRef, Link, System, SystemError, SystemParts, VolumeConfig, VolumeInit, VolumeWall};
+pub use system::{steady_start, Dynamics, Dyno, Engine, EtaRef, Link, System, SystemError, SystemParts, VolumeConfig, VolumeInit, VolumeWall};
 pub use thermo::RealGas;
 pub use wall::{Friction, Heat, WallMass};
