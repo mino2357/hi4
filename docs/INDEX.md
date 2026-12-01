@@ -236,4 +236,4 @@
 | `docs/changes/2026-11-30-impl-stage2c.md` | 3650 |
 | `docs/changes/2026-11-30-review-gemini-3.md` | 5408 |
 | `docs/changes/2026-12-01-impl-stage3a.md` | 2891 |
-| `docs/changes/2026-12-01-impl-stage3b.md` | 3760 |
+| `docs/changes/2026-12-01-impl-stage3b.md` | 3935 |
