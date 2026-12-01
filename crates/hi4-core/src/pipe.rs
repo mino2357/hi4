@@ -197,6 +197,9 @@ pub struct Pipe {
     /// 管端から入った量の積算（質量，運動量（使わない），全エネルギー，成分）
     inflow: [f64; NV],
     inflow0: [f64; NV],
+    /// 端ごとの，管へ入った質量，全エネルギー，成分の積算（左，右．S-13 の手順 5．大気の端の出入り）
+    end_in: [[f64; NV]; 2],
+    end_in0: [[f64; NV]; 2],
     /// その段の，壁から気体へ入る熱の和 [W]
     qwall: f64,
     /// 壁温（セルごと．E-U01 の状態），ステップの初めの値，右辺，熱容量，外側の面積（S-07）
@@ -372,6 +375,8 @@ impl Pipe {
             tstats: ThermoStats::default(),
             inflow: [0.0; NV],
             inflow0: [0.0; NV],
+            end_in: [[0.0; NV]; 2],
+            end_in0: [[0.0; NV]; 2],
             qwall: 0.0,
             tw,
             tw0: vec![0.0; n],
@@ -421,6 +426,10 @@ impl Pipe {
     /// 管端から入った質量，全エネルギー（壁の熱を含む），成分の積算（運動量の欄は使わない）．保存の検査に使う．
     pub fn inflow(&self) -> [f64; NV] {
         self.inflow
+    }
+    /// 端（`left`）から管へ入った質量，全エネルギー，成分の積算（運動量の欄は使わない．S-13 の手順 5）．
+    pub fn end_inflow(&self, left: bool) -> [f64; NV] {
+        self.end_in[if left { 0 } else { 1 }]
     }
     pub fn volume(&self, i: usize) -> f64 {
         self.vol[i]
@@ -493,6 +502,7 @@ impl Pipe {
         self.stopped = None;
         self.stats = EndStats::default();
         self.inflow = [0.0; NV];
+        self.end_in = [[0.0; NV]; 2];
         self.produced = [0.0; 2];
     }
 
@@ -701,7 +711,14 @@ impl Pipe {
             w0 + hh * limit(self.cfg.limiter, s1, s2)
         };
         let f = Prim { rho: ext(0), u: ext(1), p: ext(2), y: c.y };
-        if f.rho > 0.0 && f.p > 0.0 {
+        // S-02 の手順 3：外挿した面の温度（p/ρ）が，温度そのものを半セル先へ線形に外挿した範囲 [T0, 1.5 T0 − 0.5 T1] に端の値の 5 % を足した幅を出るか，
+        // 6 成分の気体で温度の逆算の範囲を出るなら，端のセルの値を使う（熱い既燃ガスと冷たい空気の境目で，密度と圧力を別々に外挿して温度が跳ねるのを防ぐ）
+        let pr = |w: &Prim| w.p / w.rho;
+        let (t0, t1) = (pr(&self.cell(i)), pr(&self.cell(i1)));
+        let te = 1.5 * t0 - 0.5 * t1;
+        let (lo, hi) = (t0.min(te) - 0.05 * t0, t0.max(te) + 0.05 * t0);
+        let in_range = |w: &Prim| self.cfg.real.is_none() || (crate::thermo::T_MIN..=crate::thermo::T_MAX).contains(&(w.p / (w.rho * self.rg[i])));
+        if f.rho > 0.0 && f.p > 0.0 && pr(&f) >= lo && pr(&f) <= hi && in_range(&f) {
             c = f;
         }
         if left {
@@ -859,6 +876,7 @@ impl Pipe {
         self.tw.copy_from_slice(&self.tw0);
         self.qout = self.qout0;
         self.inflow = self.inflow0;
+        self.end_in = self.end_in0;
         let _ = self.primitives();
         self.stopped = Some(e);
         e
@@ -885,6 +903,7 @@ impl Pipe {
         self.tw0.copy_from_slice(&self.tw);
         self.qout0 = self.qout;
         self.inflow0 = self.inflow;
+        self.end_in0 = self.end_in;
         if let Err(cell) = self.primitives() {
             return Err(self.fail(Error::NonPhysical { cell, time: self.t }));
         }
@@ -923,6 +942,14 @@ impl Pipe {
         self.inflow[2] += wgt * dt * (a0 * f0.e - an * fnn.e + self.qwall);
         for k in 0..NY {
             self.inflow[3 + k] += wgt * dt * (a0 * f0.y[k] - an * fnn.y[k]);
+        }
+        for (side, (a, f, sg)) in [(a0, f0, 1.0), (an, fnn, -1.0)].into_iter().enumerate() {
+            let e = &mut self.end_in[side];
+            e[0] += wgt * dt * sg * a * f.m;
+            e[2] += wgt * dt * sg * a * f.e;
+            for k in 0..NY {
+                e[3 + k] += wgt * dt * sg * a * f.y[k];
+            }
         }
         for v in 0..NV {
             let (q, q0, k) = (&mut self.q[v], &self.q0[v], &self.k[v]);

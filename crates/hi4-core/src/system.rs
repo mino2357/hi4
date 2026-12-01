@@ -90,6 +90,23 @@ pub struct SystemParts {
     pub gas: Option<Gas>,
     pub real: Option<RealGas>,
     pub reactions: bool,
+    /// 体積効率の基準（S-13 の手順 3）．無ければ記録の体積効率は NaN
+    pub eta_ref: Option<EtaRef>,
+}
+
+/// 体積効率の基準（E-A08．S-13 の手順 3）：大気の密度と，サージタンクの容積の番号（その密度のサイクルの時間の平均を使う）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EtaRef {
+    pub rho_atm: f64,
+    pub surge: Option<usize>,
+}
+
+/// 周期定常の始まり（K-93．S-13 の手順 4）：`x[n][k]` は気筒 n のサイクル k の [IMEP [Pa]，体積効率]．すべての気筒で，連続する 2 サイクルの
+/// 相対の差がどちらも `eps` 以下になった最初のサイクル k（k ≥ 1）．IMEP は max(|IMEP|, 101.325 kPa) で割る（ほぼ 0 の値で割らない）．無ければ `None`．
+pub fn steady_start(x: &[Vec<[f64; 2]>], eps: f64) -> Option<usize> {
+    let n = x.iter().map(|s| s.len()).min()?;
+    let scale = |j: usize, v: f64| if j == 0 { v.abs().max(101_325.0) } else { v.abs() };
+    (1..n).find(|&k| x.iter().all(|s| (0..2).all(|j| (s[k][j] - s[k - 1][j]).abs() <= eps * scale(j, s[k][j]))))
 }
 
 /// 系の誤り（リリースの作成でも返す）．
@@ -162,6 +179,8 @@ pub struct System {
     qwall0: f64,
     /// 反応で生じた量のステップの初めの値
     produced0: [f64; 2],
+    /// 体積効率の基準（S-13）
+    eta_ref: Option<EtaRef>,
 }
 
 impl System {
@@ -178,7 +197,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref } = parts;
         if pipes.len() != links.len() || (pipes.is_empty() && cylinders.is_empty()) {
             return Err(SystemError::Config("管とつなぎ先の数が合わない"));
         }
@@ -334,7 +353,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2] };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref };
         s.volume_states().map_err(|i| SystemError::Volume { name: s.vols[i].cfg.name.clone(), time: 0.0 })?;
         Ok(s)
     }
@@ -595,6 +614,16 @@ impl System {
                 if let Some(d) = c.inj_next(th - c.cfg.offset, tol) {
                     dt = dt.min(d / en.omega());
                 }
+                // 燃焼の出来事の角度でもちょうど切る
+                if let Some(d) = c.burn_next(th - c.cfg.offset, tol) {
+                    dt = dt.min(d / en.omega());
+                }
+                // 吸気弁の閉じ（サイクルの記録の区切り）でもちょうど切る
+                let iv = &c.cfg.intake;
+                let d = (iv.theta_o + iv.phase.value(en.rpm, en.load) + iv.duration - (th - c.cfg.offset)).rem_euclid(crate::engine::CYCLE);
+                if d > tol {
+                    dt = dt.min(d / en.omega());
+                }
             }
         }
         for i in 0..self.pipes.len() {
@@ -609,7 +638,9 @@ impl System {
         // 燃焼の出来事（点火，燃焼の始まり，終わり．S-09）はステップの初めのクランク角で見る
         for i in 0..self.cyls.len() {
             let th = theta_start - self.cyls[i].cfg.offset;
-            if self.cyls[i].events(th, omega, &self.real).is_err() {
+            // 出来事の角度でちょうど切ったステップでは，丸めで初めの角度がわずかに手前になるので，許す幅を足して見る
+            let tol_ev = self.engine.map(|e| 1e-6 * e.dtheta_max).unwrap_or(0.0);
+            if self.cyls[i].events(th + tol_ev, omega, &self.real).is_err() {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
@@ -777,12 +808,23 @@ impl System {
     fn cycle_records(&mut self, th0: f64, th1: f64) {
         let Some(en) = self.engine else { return };
         let af_st = self.real.as_ref().map(|g| g.af_st()).unwrap_or(f64::NAN);
+        // サージタンクの密度（ステップの終わり）と，このステップの時間（体積効率の基準のサイクルの平均．S-13 の手順 3 の 2）
+        let dt = (th1 - th0) / en.omega();
+        let rho_tank = self.eta_ref.and_then(|e| e.surge).and_then(|i| self.vols.get(i)).map(|v| v.st.rho);
+        let rho_atm = self.eta_ref.map(|e| e.rho_atm).unwrap_or(f64::NAN);
         for c in self.cyls.iter_mut() {
             let (a, b) = (th0 - c.cfg.offset, th1 - c.cfg.offset);
             let iv = &c.cfg.intake;
             let phi = iv.phase.value(en.rpm, en.load);
-            // サイクルは吸気弁の閉じで区切る（S-10 の手順 1．x_b,IVC，点火，燃焼が 1 つの記録に入る）
-            if iv.lift(a, phi) > 0.0 && iv.lift(b, phi) == 0.0 {
+            if let (Some(r), true) = (rho_tank, dt.is_finite()) {
+                c.acc.rho_tank_t += r * dt;
+                c.acc.t_rec += dt;
+            }
+            // サイクルは吸気弁の閉じで区切る（S-10 の手順 1．x_b,IVC，点火，燃焼が 1 つの記録に入る）．ステップは閉じの角度でちょうど切ってあるので，
+            // 丸めの幅 tol を許して，このステップが閉じの角度を越えたかを見る
+            let tol = 1e-6 * en.dtheta_max;
+            let d_close = (iv.theta_o + phi + iv.duration - a).rem_euclid(CYCLE);
+            if d_close > tol && d_close <= (b - a) + tol {
                 let u = c.q[UU];
                 let du = u - c.acc.u_start;
                 let a = c.acc;
@@ -802,7 +844,7 @@ impl System {
                     s_l: a.s_l,
                     misfire: a.misfire,
                     p_max: a.p_max,
-                    imep: a.work / c.cfg.geom.vd(), // S-10 の手順 1
+                    imep: a.work / c.cfg.geom.vd(), // E-A01（S-10 の手順 1）
                     late: a.late,
                     m_inj: a.m_inj,
                     theta_inj_s: a.inj_s,
@@ -821,6 +863,8 @@ impl System {
                     ik_onset: a.ik_onset,
                     theta_50: a.theta_50,
                     knock_stuck: false,
+                    eta_v_atm: c.q[YU] / (rho_atm * c.cfg.geom.vd()), // E-A08
+                    eta_v_tank: if a.t_rec > 0.0 { c.q[YU] / (a.rho_tank_t / a.t_rec * c.cfg.geom.vd()) } else { f64::NAN },
                 };
                 let mut rec = rec;
                 if let Some(cb) = c.cfg.combustion {
