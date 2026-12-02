@@ -187,7 +187,7 @@ fn k108_e_af03_cycle_mean_with_gaps() {
     let air = cfg.pump_current_ss(mole_fractions(&g, 300.0, rho_pt(&g, P_ATM, 300.0, &Y_AIR), &Y_AIR, &mut Warm::default()).unwrap(), P_ATM);
     println!("空気の電流 {:.5} mA，換算 {:?}", air * 1e3, cfg.phi_from_current(air));
     let mut s = engine(1.0, Some(cfg));
-    // 初めの管は空気で，モデルの空気は O₂ のモル分率が基準の組成の φ = 0 の値（1/4.773）より少し大きいので，そのままでは範囲の外．量論の電流から始める
+    // 初めの管は空気で，センサの位置の圧力が基準の圧力より少しでも高いと，空気の電流は φ = 0 の値より大きく（E-AF01 の f_p），範囲の外になる．量論の電流から始める
     s.set_sensor_current(0, 0.0);
     s.step(CYCLE / OMEGA).unwrap();
     // φ = 2 の電流より少しリッチ（範囲の外）

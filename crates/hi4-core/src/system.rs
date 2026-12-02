@@ -139,6 +139,8 @@ pub struct SystemParts {
     pub egr_probe: Option<EgrProbe>,
     /// A/F センサ（S-18）
     pub sensors: Vec<crate::sensor::SensorProbe>,
+    /// 燃料の制御（S-19）．無ければ噴射量は指令のまま
+    pub fuel: Option<crate::fuel::FuelControl>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -313,6 +315,8 @@ pub struct System {
     egr_series: std::collections::VecDeque<EgrRecord>,
     /// A/F センサ（S-18）
     sens: Vec<SensorRt>,
+    /// 燃料の制御（S-19）
+    fuel: Option<crate::fuel::FuelRt>,
 }
 
 /// A/F センサの状態（S-18）：ポンプ電流 I_p（状態量）と段の初めの値，右辺，ステップの初めの値，瞬時の値，
@@ -346,11 +350,36 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
                 return Err(SystemError::Config("A/F センサ：6 成分の気体の管のセルに置く．時定数は 1 ms 以上，感度と基準の圧力は正"));
+            }
+        }
+        // 燃料の制御の設定（S-19 の手順 1．テストの 4）
+        if let Some(f) = &fuel {
+            let fin = |x: f64| x.is_finite() && x >= 0.0;
+            let ok = fin(f.k_c) && fin(f.k_cyl) && f.c_max > 0.0 && f.c_max.is_finite() && f.theta_del.is_finite() && (f.g.is_empty() || f.g.len() == cylinders.len()) && f.g.iter().all(|&g| g > 0.0 && g.is_finite());
+            if !ok {
+                return Err(SystemError::Config("燃料の制御：ゲインは 0 以上の有限，補正の上限とばらつきは正で有限，ばらつきは気筒の数だけ"));
+            }
+            if f.uses_sensor() && f.sensor >= sensors.len() {
+                return Err(SystemError::Config("燃料の制御：使うセンサの番号が無い"));
+            }
+            if f.uses_sensor() && engine.is_none() {
+                return Err(SystemError::Config("燃料の制御：補正とずれの推定には機関が要る"));
+            }
+            if f.common || f.per_cyl {
+                let targets: Option<Vec<f64>> = cylinders.iter().map(|(c, _)| c.injection.and_then(|i| i.phi_target)).collect();
+                match targets {
+                    Some(t) if !t.is_empty() => {
+                        if exhaust_limit.is_none() && t.iter().any(|&x| x != t[0]) {
+                            return Err(SystemError::Config("燃料の制御：気筒の間で当量比の目標が違う"));
+                        }
+                    }
+                    _ => return Err(SystemError::Config("燃料の制御：補正を入れるには，すべての気筒に当量比の目標が要る")),
+                }
             }
         }
         if egr_probe.is_some_and(|e| e.pipe >= pipes.len()) {
@@ -516,7 +545,9 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![] };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None };
+        let n_cyl = s.cyls.len();
+        s.fuel = fuel.map(|f| crate::fuel::FuelRt::new(f, n_cyl));
         // A/F センサ：初めの値は初めの気体の定常の値（S-18 の手順 4 の 1）
         for sp in sensors {
             let st0 = crate::sensor::SensorState { ip: 0.0, ip_ss: 0.0, phi_s: None, x: [0.0; 3], p: 0.0 };
@@ -849,6 +880,9 @@ impl System {
             rt.acc = rt.acc0;
             rt.none = rt.none0;
         }
+        if let Some(f) = self.fuel.as_mut() {
+            f.win.clone_from(&f.win0);
+        }
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -892,6 +926,9 @@ impl System {
             rt.acc0 = rt.acc;
             rt.none0 = rt.none;
         }
+        if let Some(f) = self.fuel.as_mut() {
+            f.win0.clone_from(&f.win);
+        }
         let mut dt = dt_max;
         // センサの応答（E-AF02）も時定数 τ_s の減衰（S-18 の手順 4 の 2）
         for rt in &self.sens {
@@ -928,6 +965,10 @@ impl System {
                 if let Some(d) = c.burn_next(th - c.cfg.offset, tol) {
                     dt = dt.min(d / w0);
                 }
+                // ずれの推定の窓の境でもちょうど切る（S-19 の手順 4 の 1）
+                if let Some(d) = self.fuel.as_ref().and_then(|f| f.cfg.windows().then(|| win_next(&c.cfg.exhaust, &en, f.cfg.theta_del, th - c.cfg.offset, tol)).flatten()) {
+                    dt = dt.min(d / w0);
+                }
                 // 吸気弁の閉じ（サイクルの記録の区切り）でもちょうど切る
                 let iv = &c.cfg.intake;
                 let d = (iv.theta_o + iv.phase.value(en.rpm, en.load) + iv.duration - (th - c.cfg.offset)).rem_euclid(crate::engine::CYCLE);
@@ -957,8 +998,32 @@ impl System {
             }
             let tol = self.engine.map(|e| 1e-6 * e.dtheta_max).unwrap_or(0.0);
             let phi_t = self.ex_limit.map(|_| self.phi_t);
+            // E-N04：噴射量の倍率（S-19 の手順 2）．正で有限でなければ止める
+            let mult = self.fuel.as_ref().map_or(1.0, |f| f.mult(i));
+            if !(mult > 0.0 && mult.is_finite()) {
+                let name = self.cyls[i].cfg.name.clone();
+                return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
+            }
+            // ずれの推定の窓（S-19 の手順 4 の 1）：窓に入ったら積算を 0 にし，出たら平均を残す
+            if let (Some(f), Some(en)) = (self.fuel.as_mut(), self.engine) {
+                if f.cfg.windows() {
+                    let ev = &self.cyls[i].cfg.exhaust;
+                    let pos = (th - ev.theta_o - ev.phase.value(en.rpm, en.load) - f.cfg.theta_del).rem_euclid(crate::engine::CYCLE);
+                    let on = pos < std::f64::consts::PI - tol || pos > crate::engine::CYCLE - tol;
+                    let w = &mut f.win[i];
+                    if on && !w.on {
+                        w.acc = 0.0;
+                        w.none = false;
+                    }
+                    if !on && w.on {
+                        w.done = Some((!w.none).then(|| w.acc / std::f64::consts::PI)); // E-N06
+                    }
+                    w.on = on;
+                }
+            }
             let c = &mut self.cyls[i];
             c.phi_override = phi_t; // S-16 の手順 4
+            c.fuel_mult = mult;
             c.inj_event(th, tol);
             c.q0 = c.q;
         }
@@ -994,6 +1059,18 @@ impl System {
             self.sens = sens;
             if let Some((pipe, cell)) = bad {
                 return Err(self.abort_all(SystemError::Pipe { pipe, error: Error::NonPhysical { cell, time: self.t } }));
+            }
+            // ずれの推定の窓：∫φ_s dθ を段の重みで積む（dθ = ω dt．S-19 の手順 4 の 2）
+            if let Some(f) = self.fuel.as_mut() {
+                if f.cfg.windows() {
+                    let phi = self.sens[f.cfg.sensor].st.phi_s;
+                    for w in f.win.iter_mut().filter(|w| w.on) {
+                        match phi {
+                            Some(p) => w.acc += wgt * dt * om_s * p, // E-N06
+                            None => w.none = true,
+                        }
+                    }
+                }
             }
             let en = self.engine;
             for i in 0..self.cyls.len() {
@@ -1165,6 +1242,8 @@ impl System {
         // 系のサイクルの区切り（θ0 + 4πk）
         if let Some(en) = self.engine {
             if self.rot[0] >= self.ex_next - 1e-6 * en.dtheta_max {
+                // そのサイクルの目標の当量比（E-N05 の φ_t．排気の温度の制限の更新の前の値）
+                let phi_t_cycle = if self.ex_limit.is_some() { self.phi_t } else { self.cyls.first().and_then(|c| c.cfg.injection).and_then(|i| i.phi_target).unwrap_or(f64::NAN) };
                 // 排気の温度の制限：目標の当量比を更新する（E-N02．S-16 の手順 3）
                 if let Some(x) = self.ex_limit {
                     let t_ex = exhaust_mean(self.ex_acc[0], self.ex_acc[1], self.ex_acc[2]);
@@ -1195,10 +1274,24 @@ impl System {
                     rt.acc = [0.0; 3];
                     rt.none = false;
                 }
+                // 燃料の制御の更新（E-N05〜E-N08．S-19 の手順 3〜6）
+                if let Some(f) = self.fuel.as_mut() {
+                    let phi_s = if f.cfg.uses_sensor() { self.sens[f.cfg.sensor].series.back().and_then(|r| r.phi_mean) } else { None };
+                    f.cycle_update(phi_t_cycle, phi_s);
+                }
                 self.ex_next += crate::engine::CYCLE;
             }
         }
         Ok(dt)
+    }
+
+    /// 燃料の制御の記録（古い順．S-19 の手順 5）．制御が無ければ空．
+    pub fn fuel_series(&self) -> impl Iterator<Item = &crate::fuel::FuelRecord> {
+        self.fuel.iter().flat_map(|f| f.series.iter())
+    }
+    /// 今の共通の補正と気筒ごとの補正（S-19）．制御が無ければ None．
+    pub fn fuel_corrections(&self) -> Option<(f64, &[f64])> {
+        self.fuel.as_ref().map(|f| (f.c_com, f.c.as_slice()))
     }
 
     /// 回転の状態量の右辺（S-14 の手順 1〜4，7）．その段の気筒の状態（`cylinder_states` の後）から．段の重み `wgt` で積算する．
@@ -1388,4 +1481,20 @@ fn init_pressure(v: &Volume, gas: &Gas, real: &Option<RealGas>) -> f64 {
             rg.temperature(rho, e, &y, v.st.t, &mut w).map(|(t, pr)| rho * pr.r * t).unwrap_or(f64::NAN)
         }
     }
+}
+
+/// 次のずれの推定の窓の境（始まりか終わり）までの気筒のクランク角 [rad]（S-19 の手順 4 の 1）．境までの残りが `tol` より小さければ越えたものとする．
+fn win_next(ev: &crate::engine::Valve, en: &Engine, theta_del: f64, th: f64, tol: f64) -> Option<f64> {
+    let start = ev.theta_o + ev.phase.value(en.rpm, en.load) + theta_del;
+    [0.0, std::f64::consts::PI]
+        .iter()
+        .map(|b| {
+            let d = (start + b - th).rem_euclid(crate::engine::CYCLE);
+            if d < tol || d > crate::engine::CYCLE - tol {
+                d + crate::engine::CYCLE
+            } else {
+                d
+            }
+        })
+        .reduce(f64::min)
 }

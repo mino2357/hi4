@@ -3,6 +3,11 @@
 use crate::thermo::{RealGas, ThermoFail, Warm, CO, H2, O2};
 use crate::NY;
 
+/// 空気 1 mol の中の O₂ を 1 としたときのモル数（O₂ : N₂ = 1 : 3.76．熱の性質の空気と同じ．S-19 の決めごと 2）．
+pub const AIR_MOL: f64 = 4.76;
+/// 希薄の側の換算の範囲の下限（空気の φ_s = 0 が丸めで負になった値を「無い」にしない．S-18 の手順 5 の 3）．
+pub const PHI_LEAN_MIN: f64 = -1e-9;
+
 /// センサの設定（S-18 の手順 6．既定は量の表の値と，推定の $p_{ref}$，$\tau_s$）．
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AfSensor {
@@ -42,7 +47,7 @@ impl AfSensor {
         let y = self.y_hc;
         let a = 1.0 + 0.25 * y;
         if phi <= 1.0 {
-            return Some([a * (1.0 - phi) / (phi * 0.25 * y + 4.773 * a), 0.0, 0.0]); // E-AF03
+            return Some([a * (1.0 - phi) / (phi * 0.25 * y + AIR_MOL * a), 0.0, 0.0]); // E-AF03
         }
         // 燃料の C 1 mol あたり：CO₂ = 1 − c，CO = c，H₂O = w，H₂ = h − w．O の収支 w = o + c（o = 2a/φ − 2），水性ガス反応 w c = K (1 − c)(h − w)
         let (h, o, k) = (0.5 * y, 2.0 * a / phi - 2.0, self.k_ref);
@@ -56,7 +61,7 @@ impl AfSensor {
         if !((0.0..=1.0).contains(&c) && w >= 0.0 && w <= h) {
             return None;
         }
-        let n_tot = 1.0 + h + 3.773 * a / phi;
+        let n_tot = 1.0 + h + (AIR_MOL - 1.0) * a / phi;
         Some([0.0, c / n_tot, (h - w) / n_tot])
     }
 
@@ -69,8 +74,8 @@ impl AfSensor {
         let a = 1.0 + 0.25 * y;
         if ip >= 0.0 {
             let x = ip / g;
-            let phi = a * (1.0 - 4.773 * x) / (a + x * 0.25 * y); // E-AF03（希薄と量論．基準の組成の式を φ について解いた形）
-            return (phi >= 0.0).then_some(phi);
+            let phi = a * (1.0 - AIR_MOL * x) / (a + x * 0.25 * y); // E-AF03（希薄と量論．基準の組成の式を φ について解いた形）
+            return (phi >= PHI_LEAN_MIN).then_some(phi);
         }
         // リッチ：G Σ ν D x_ref(φ) = I_p を 1 ≤ φ ≤ 2 で挟み込む（左辺は φ について単調に減る）
         let f = |phi: f64| self.reference(phi).map(|x| g * (x[0] - 0.5 * self.d_co * x[1] - 0.5 * self.d_h2 * x[2]) - ip);
