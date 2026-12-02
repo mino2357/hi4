@@ -411,12 +411,13 @@ fn orifice_error(inflow: bool, r: f64, n: usize) -> f64 {
 }
 
 /// K-33：絞りを通る定常の流れの質量流量（流入と流出．圧力比 0.9，0.7，0.3．判定 B）．
+/// 定常の流れは格子によらず式と丸めの大きさで合う（25，50，100 セルでも 8，16，32 セルでも誤差 $10^{-12}$ の大きさ）ので，格子は 8，16，32 セルにする（テストの時間を 23 s から 2 s に．2026-12-02）．
 #[test]
 fn k33_e_e06_e_e07_orifice_flow() {
     // 18 本の計算（6 つの条件 × 3 つの格子）はスレッドで並べて走らせる
     let cases: Vec<(bool, f64)> = [true, false].iter().flat_map(|&i| [0.9, 0.7, 0.3].map(move |r| (i, r))).collect();
     let errs: Vec<[f64; 3]> = std::thread::scope(|sc| {
-        let hs: Vec<_> = cases.iter().map(|&(inflow, r)| sc.spawn(move || [25, 50, 100].map(|n| orifice_error(inflow, r, n)))).collect();
+        let hs: Vec<_> = cases.iter().map(|&(inflow, r)| sc.spawn(move || [8, 16, 32].map(|n| orifice_error(inflow, r, n)))).collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for (&(inflow, r), e) in cases.iter().zip(errs) {
@@ -610,10 +611,10 @@ fn wall_temp_error(n: usize) -> f64 {
     ((temp(&w2) - t2) / (temp(&w1) - 300.0)).abs()
 }
 
-/// K-39：壁温が一定の管の定常の流れの温度の比（判定 B，次数 2）．
+/// K-39：壁温が一定の管の定常の流れの温度の比（判定 B，次数 2）．格子は 12，24，48 セル（25，50，100 セルと同じ次数 1.96，1.98 で，テストの時間が 1/4．2026-12-02）．
 #[test]
 fn k39_e_f05_e_p03_wall_temperature() {
-    let e = std::thread::scope(|sc| [25, 50, 100].map(|n| sc.spawn(move || wall_temp_error(n))).map(|h| h.join().unwrap()));
+    let e = std::thread::scope(|sc| [12, 24, 48].map(|n| sc.spawn(move || wall_temp_error(n))).map(|h| h.join().unwrap()));
     judge_b("K-39 壁温が一定の管", e, 2.0, 1e-9);
 }
 
@@ -736,3 +737,5 @@ fn conservation_closed_pipe() {
         judge_a(&format!("保存（量 {v}）"), b[v] - a[v], steps * 3.0 * (p.n() as f64 + 8.0), a[v].abs().max(1e-300));
     }
 }
+
+
