@@ -431,3 +431,30 @@ fn long_k113_e_n06_e_n08_inline4() {
 }
 
 
+
+/// 上下限（S-19 のテストの 4．E-N05，E-N08）：同じ向きの誤差を続けて与えて上限に張り付かせた後，誤差の向きを逆にすると，次の 1 回の更新で上限から離れる．
+/// 切った値を状態にしているので，張り付いた間に内側で積み過ぎていない（出力だけを切る形なら，積み過ぎた分を戻すのに何十回もかかる）．
+#[test]
+fn k113_e_n08_e_n05_anti_windup() {
+    use hi4_core::fuel::{common_update, cyl_update};
+    let c_max = 0.25;
+    // 気筒ごと（E-N08）：気筒 1 が濃い（d > 0）推定を 100 回
+    let mut c = vec![0.0; 4];
+    for _ in 0..100 {
+        c = cyl_update(&c, &[0.1, 0.0, 0.0, -0.1], 1.0, c_max);
+    }
+    println!("張り付いた c {c:?}");
+    assert!(c.iter().all(|x| x.abs() <= c_max) && c[0] == -c_max && c[3] == c_max, "上限で切っていない");
+    let back = cyl_update(&c, &[-0.01, 0.0, 0.0, 0.01], 1.0, c_max);
+    println!("逆の推定を 1 回：c {back:?}");
+    assert!(back[0] > -c_max && back[3] < c_max, "E-N08：逆の誤差で 1 回のうちに上限から離れない（ワインドアップ）");
+    // 共通（E-N05）：φ̄_s が目標より 0.1 薄い（足りない）を 100 回の後，0.01 濃いを 1 回
+    let mut cc = 0.0;
+    for _ in 0..100 {
+        cc = common_update(cc, 0.2, 1.0, 0.9, c_max);
+    }
+    assert_eq!(cc, c_max, "E-N05：上限で切っていない");
+    let cb = common_update(cc, 0.2, 1.0, 1.01, c_max);
+    println!("共通：張り付いた {cc}，逆の誤差を 1 回 {cb}");
+    assert!(cb < c_max, "E-N05：逆の誤差で 1 回のうちに上限から離れない（ワインドアップ）");
+}

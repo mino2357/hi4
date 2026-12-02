@@ -63,11 +63,11 @@ d_n = \bar\phi_{s,n} - \frac14\sum_{m=1}^{4}\bar\phi_{s,m}, \qquad \bar\phi_{s,n
 c_n = 0
 ```
 
-### E-N08：気筒ごとの補正（入．1 サイクルごとに，ずれの推定を引いて積み，4 気筒の平均を $0$ に戻す）
+### E-N08：気筒ごとの補正（入．1 サイクルごとに，ずれの推定を引いて積み，4 気筒の平均を $0$ に戻し，$\pm c_{max}$ で切る．切った値を次のサイクルの状態にする（積分の状態を切るので，張り付いた間に積み過ぎない）．切ったときは平均が $0$ からずれることがある）
 - defines: c_n
-- uses: d_n k_cyl
+- uses: d_n k_cyl c_max
 - variant: 気筒別の補正=入
 
 ```math
-c_n^{(k+1)} = \tilde c_n - \frac14\sum_{m=1}^{4}\tilde c_m, \qquad \tilde c_n = c_n^{(k)} - k_{cyl}\,d_n^{(k)}
+c_n^{(k+1)} = \operatorname{clip}\!\left(\tilde c_n - \frac14\sum_{m=1}^{4}\tilde c_m,\ -c_{max},\ c_{max}\right), \qquad \tilde c_n = c_n^{(k)} - k_{cyl}\,d_n^{(k)}
 ```

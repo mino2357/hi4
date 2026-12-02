@@ -16,7 +16,7 @@ pub struct FuelControl {
     pub k_cyl: f64,
     /// 気筒ごとの補正を切ったまま，ずれの推定（E-N06）だけを記録する
     pub estimate: bool,
-    /// 窓の遅れ $\theta_{del}$ [rad]（既定 0．推定）
+    /// 窓の遅れ $\theta_{del}$ [rad]（既定 180°．既定のセンサ，3000 rpm で測った推定）
     pub theta_del: f64,
     /// 噴射弁のばらつき $g_n$（気筒の順．空ならすべて 1）
     pub g: Vec<f64>,
@@ -24,7 +24,7 @@ pub struct FuelControl {
 
 impl Default for FuelControl {
     fn default() -> Self {
-        FuelControl { sensor: 0, common: false, k_c: 0.2, c_max: 0.25, per_cyl: false, k_cyl: 0.2, estimate: false, theta_del: 0.0, g: vec![] }
+        FuelControl { sensor: 0, common: false, k_c: 0.2, c_max: 0.25, per_cyl: false, k_cyl: 0.2, estimate: false, theta_del: std::f64::consts::PI, g: vec![] }
     }
 }
 
@@ -65,11 +65,11 @@ pub fn deviations(means: &[f64]) -> Vec<f64> {
     means.iter().map(|m| m - avg).collect() // E-N06
 }
 
-/// E-N08：気筒ごとの補正（1 サイクル分の更新．平均を 0 に戻す）．
-pub fn cyl_update(c: &[f64], d: &[f64], k_cyl: f64) -> Vec<f64> {
+/// E-N08：気筒ごとの補正（1 サイクル分の更新．平均を 0 に戻し，上限で切る．切った値が次の状態になるので，張り付いた間に積み過ぎない）．
+pub fn cyl_update(c: &[f64], d: &[f64], k_cyl: f64, c_max: f64) -> Vec<f64> {
     let ct: Vec<f64> = c.iter().zip(d).map(|(c, d)| c - k_cyl * d).collect();
     let avg = ct.iter().sum::<f64>() / ct.len() as f64;
-    ct.iter().map(|c| c - avg).collect() // E-N08
+    ct.iter().map(|c| (c - avg).clamp(-c_max, c_max)).collect() // E-N08
 }
 
 /// 気筒の窓の状態：窓の中か，$\int\phi_s\,d\theta$，「無い」時間があったか，前の区切りの後に終わった窓の平均（終わっていなければ None．「無い」時間があれば Some(None)）．
@@ -132,7 +132,7 @@ impl FuelRt {
             if self.cfg.per_cyl {
                 match &d {
                     Some(d) => {
-                        self.c = cyl_update(&self.c, d, self.cfg.k_cyl);
+                        self.c = cyl_update(&self.c, d, self.cfg.k_cyl, self.cfg.c_max);
                         self.run_cyl = 0;
                     }
                     None => {
