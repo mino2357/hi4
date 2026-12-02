@@ -143,8 +143,10 @@ pub struct SystemParts {
     pub fuel: Option<crate::fuel::FuelControl>,
     /// コンプレッサ（S-20）
     pub compressors: Vec<crate::turbo::Compressor>,
-    /// 容積の間の弁（S-20 の手順 8）
+    /// 容積の間の弁（S-20 の手順 8．ウェイストゲートも）
     pub valves: Vec<crate::turbo::VolumeValve>,
+    /// タービン（S-21）
+    pub turbines: Vec<crate::turbo::Turbine>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -240,6 +242,8 @@ pub enum SystemError {
     Cylinder { name: String, time: f64 },
     /// コンプレッサの圧力比が求まらない（S-20 の手順 4 の 2）か，流量が有限でない（番号）
     Compressor { index: usize, time: f64 },
+    /// タービンの中間の圧力か落差が求まらない（S-21 の手順 2，3．等エントロピーの膨張の温度が熱物性の範囲の下限を下回るときも）
+    Turbine { index: usize, time: f64 },
     /// 設定が正しくない
     Config(&'static str),
 }
@@ -328,6 +332,17 @@ pub struct System {
     valves: Vec<crate::turbo::VolumeValve>,
     comp_work: f64,
     comp_work0: f64,
+    /// タービン（S-21）と，仕事率の積算 $\int P_t\,dt$ [J] とステップの初めの値
+    turbs: Vec<TurbRt>,
+    turb_work: f64,
+    turb_work0: f64,
+}
+
+/// タービンの状態（S-21．状態量は持たない）：瞬時の値と入口の平衡の手がかり．
+struct TurbRt {
+    t: crate::turbo::Turbine,
+    st: crate::turbo::TurbineState,
+    warm: Warm,
 }
 
 /// コンプレッサの状態（S-20）：流量（状態量）とステップの初めの値，右辺，瞬時の値，入口の平衡の手がかり，逆流の時間の積算とステップの初めの値．
@@ -373,7 +388,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
@@ -384,6 +399,11 @@ impl System {
         for c in &compressors {
             if !(c.inlet != c.outlet && c.inlet < volumes.len() && c.outlet < volumes.len() && c.cfg.valid() && c.omega >= 0.0 && c.omega.is_finite() && c.mdot0.is_finite()) {
                 return Err(SystemError::Config("コンプレッサ：違う 2 つの容積をつなぎ，径，気体の柱，slip factor，曲線の幅は正で有限，高さと流量 0 の揚程は 0 以上，角速度は 0 以上の有限"));
+            }
+        }
+        for t in &turbines {
+            if !(t.inlet != t.outlet && t.inlet < volumes.len() && t.outlet < volumes.len() && t.cfg.valid() && t.omega >= 0.0 && t.omega.is_finite()) {
+                return Err(SystemError::Config("タービン：違う 2 つの容積をつなぎ，径と絞りの面積と最適の速度比は正で有限，効率の最大は 0 より大きく 1 以下，角速度は 0 以上の有限"));
             }
         }
         for v in &valves {
@@ -424,7 +444,7 @@ impl System {
                 return Err(SystemError::Config("排気の温度の制限：管の番号，上限（正），当量比の上限（設定の値以上），ゲイン（0 以上）"));
             }
         }
-        if pipes.len() != links.len() || (pipes.is_empty() && cylinders.is_empty() && compressors.is_empty()) {
+        if pipes.len() != links.len() || (pipes.is_empty() && cylinders.is_empty() && compressors.is_empty() && turbines.is_empty() && valves.is_empty()) {
             return Err(SystemError::Config("管とつなぎ先の数が合わない"));
         }
         if !cylinders.is_empty() && engine.is_none() {
@@ -579,7 +599,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0 };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default() }).collect(), turb_work: 0.0, turb_work0: 0.0 };
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
         s.fuel = fuel.map(|f| crate::fuel::FuelRt::new(f, n_cyl));
@@ -600,7 +620,7 @@ impl System {
             s.ex_next = en.theta0 + crate::engine::CYCLE;
         }
         s.volume_states().map_err(|i| SystemError::Volume { name: s.vols[i].cfg.name.clone(), time: 0.0 })?;
-        s.turbo(false, 0.0, 0.0).map_err(|index| SystemError::Compressor { index, time: 0.0 })?;
+        s.turbo(false, 0.0, 0.0).map_err(|e| e.at(0.0))?;
         Ok(s)
     }
 
@@ -924,6 +944,7 @@ impl System {
             c.rev = c.rev0;
         }
         self.comp_work = self.comp_work0;
+        self.turb_work = self.turb_work0;
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -975,6 +996,7 @@ impl System {
             c.rev0 = c.rev;
         }
         self.comp_work0 = self.comp_work;
+        self.turb_work0 = self.turb_work;
         let mut dt = dt_max;
         // センサの応答（E-AF02）も時定数 τ_s の減衰（S-18 の手順 4 の 2）
         for rt in &self.sens {
@@ -1154,8 +1176,9 @@ impl System {
                 }
             }
             // コンプレッサと容積の間の弁の流れ（S-20 の手順 3〜8）
-            if let Err(index) = self.turbo(true, wgt, dt) {
-                return Err(self.abort_all(SystemError::Compressor { index, time: self.t }));
+            if let Err(e) = self.turbo(true, wgt, dt) {
+                let t = self.t;
+                return Err(self.abort_all(e.at(t)));
             }
             for i in 0..self.pipes.len() {
                 if let Err(error) = self.pipes[i].stage(s, dt) {
@@ -1242,8 +1265,9 @@ impl System {
             let name = self.vols[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
         }
-        if let Err(index) = self.turbo(false, 0.0, 0.0) {
-            return Err(self.abort_all(SystemError::Compressor { index, time: self.t }));
+        if let Err(e) = self.turbo(false, 0.0, 0.0) {
+            let t = self.t;
+            return Err(self.abort_all(e.at(t)));
         }
         if let Err(i) = self.cylinder_states(self.rot[0], self.rot[1]) {
             let name = self.cyls[i].cfg.name.clone();
@@ -1353,7 +1377,7 @@ impl System {
 
     /// コンプレッサと容積の間の弁（S-20 の手順 3〜8）：今の容積の状態から，コンプレッサの瞬時の値と流量の右辺（E-C05）を求める．
     /// `add` なら，流れを容積の右辺に足し，動力と逆流の時間を段の重みで積む．求まらないコンプレッサの番号を返す．
-    fn turbo(&mut self, add: bool, wgt: f64, dt: f64) -> Result<(), usize> {
+    fn turbo(&mut self, add: bool, wgt: f64, dt: f64) -> Result<(), TurboFail> {
         use crate::turbo::{flow_coeff, head_coeff, pressure_ratio, tip_speed, valve_flow};
         for i in 0..self.comps.len() {
             let rt = &mut self.comps[i];
@@ -1363,7 +1387,7 @@ impl System {
             let u = tip_speed(cfg.d_c, rt.c.omega); // E-C09
             let m = rt.mdot;
             if !m.is_finite() {
-                return Err(i);
+                return Err(TurboFail::Compressor(i));
             }
             let phi = flow_coeff(m, si.rho, cfg.d_c, u); // E-C10
             let psi = head_coeff(phi, &cfg); // E-C11
@@ -1372,7 +1396,7 @@ impl System {
                 None => pressure_ratio(head, si.t, &self.gas, None),
                 Some(rg) => crate::turbo::inlet_moles(rg, si.t, si.rho, &si.y, &mut rt.warm).and_then(|(n, nf)| pressure_ratio(head, si.t, &self.gas, Some((rg, &n, nf)))),
             }
-            .map_err(|_| i)?; // E-C03
+            .map_err(|_| TurboFail::Compressor(i))?; // E-C03
             rt.k = (si.p * pi - so.p) * cfg.a_c / cfg.l_c; // E-C05
             let power = m.abs() * cfg.sigma * u * u; // E-C08
             let th = (si.t / cfg.t_ref).sqrt();
@@ -1400,6 +1424,42 @@ impl System {
                 }
             }
         }
+        // タービン（S-21 の手順 2〜5）
+        for i in 0..self.turbs.len() {
+            use crate::turbo::{isentropic_drop, turbine_efficiency, turbine_energy, turbine_flow, Side};
+            let rt = &mut self.turbs[i];
+            let (ci, co) = (rt.t.inlet, rt.t.outlet);
+            let (si, so) = (self.vols[ci].st, self.vols[co].st);
+            let cfg = rt.t.cfg;
+            let side = |s: &VolumeState| Side { p: s.p, t: s.t, r: s.r, gamma: s.gamma };
+            let (m, pm) = turbine_flow(&cfg, side(&si), side(&so)).ok_or(TurboFail::Turbine(i))?; // E-T07，E-T10
+            let dh = match &self.real {
+                None => isentropic_drop(si.t, si.p, so.p, &self.gas, None),
+                Some(rg) => crate::turbo::inlet_moles(rg, si.t, si.rho, &si.y, &mut rt.warm).and_then(|(n, nf)| isentropic_drop(si.t, si.p, so.p, &self.gas, Some((rg, &n, nf)))),
+            }
+            .map_err(|_| TurboFail::Turbine(i))?; // E-T03
+            let u = 0.5 * cfg.d_t * rt.t.omega; // E-T05
+            let (nu, eta) = turbine_efficiency(&cfg, u, dh); // E-T04，E-T06
+            let power = if m > 0.0 { eta * m * dh } else { 0.0 }; // E-T08
+            if !(m.is_finite() && power.is_finite()) {
+                return Err(TurboFail::Turbine(i));
+            }
+            rt.st = crate::turbo::TurbineState { mdot: m, p_m: pm, pi_t: si.p / so.p, n_corr: rt.t.omega / (si.t / cfg.t_ref).sqrt(), u, dh_s: dh, nu, eta, power }; // E-T01，E-T02
+            if add {
+                let (e_in, e_out) = turbine_energy(m, si.h, so.h, power); // E-T09
+                let y_up = if m >= 0.0 { si.y } else { so.y };
+                let (ki, ko) = (ci, co);
+                self.vols[ki].k[0] -= m;
+                self.vols[ki].k[1] += e_in;
+                self.vols[ko].k[0] += m;
+                self.vols[ko].k[1] += e_out;
+                for j in 0..NY {
+                    self.vols[ki].k[2 + j] -= m * y_up[j];
+                    self.vols[ko].k[2 + j] += m * y_up[j];
+                }
+                self.turb_work += wgt * dt * power;
+            }
+        }
         if add {
             for v in &self.valves {
                 let (sa, sb) = (self.vols[v.a].st, self.vols[v.b].st);
@@ -1421,6 +1481,22 @@ impl System {
                 }
             }
         }
+        Ok(())
+    }
+    /// タービンの瞬時の値（S-21 の範囲の 4）．
+    pub fn turbine_state(&self, i: usize) -> crate::turbo::TurbineState {
+        self.turbs[i].st
+    }
+    /// タービンの仕事率の積算 $\int P_t\,dt$ [J]（全部のタービンの和．段の重みで積む．S-21 の範囲の 4）．
+    pub fn turbine_work(&self) -> f64 {
+        self.turb_work
+    }
+    /// タービンの軸の角速度を変える（次のステップから使う）．0 以上の有限でなければ誤りを返し，何も変えない．
+    pub fn set_turbine_speed(&mut self, i: usize, omega: f64) -> Result<(), SystemError> {
+        if !(omega >= 0.0 && omega.is_finite()) || i >= self.turbs.len() {
+            return Err(SystemError::Config("タービンの角速度は 0 以上の有限"));
+        }
+        self.turbs[i].t.omega = omega;
         Ok(())
     }
     /// コンプレッサの瞬時の値（S-20 の範囲の 4）．
@@ -1655,4 +1731,19 @@ fn win_next(ev: &crate::engine::Valve, en: &Engine, theta_del: f64, th: f64, tol
             }
         })
         .reduce(f64::min)
+}
+
+/// コンプレッサかタービンが求まらない（番号）．
+enum TurboFail {
+    Compressor(usize),
+    Turbine(usize),
+}
+
+impl TurboFail {
+    fn at(self, time: f64) -> SystemError {
+        match self {
+            TurboFail::Compressor(index) => SystemError::Compressor { index, time },
+            TurboFail::Turbine(index) => SystemError::Turbine { index, time },
+        }
+    }
 }
