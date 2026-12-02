@@ -11,7 +11,7 @@ use crate::pipe::{Error, Pipe, PipeConfig};
 use crate::cylinder::{Cylinder, CylinderConfig, CylinderInit, CylinderState, CycleRecord, FL, IK, MB, MU, NQC, UU, YB, YU};
 use crate::engine::CYCLE;
 use crate::junction::{Branch, Junction, JunctionConfig, JunctionStats};
-use crate::thermo::{RealGas, Warm};
+use crate::thermo::{RealGas, ThermoFail, Warm};
 use crate::NY;
 
 /// 容積の壁の熱（E-V10）．
@@ -137,6 +137,8 @@ pub struct SystemParts {
     pub exhaust_limit: Option<ExhaustLimit>,
     /// EGR 率を測る所（S-17）．無ければ測らない
     pub egr_probe: Option<EgrProbe>,
+    /// A/F センサ（S-18）
+    pub sensors: Vec<crate::sensor::SensorProbe>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -309,6 +311,25 @@ pub struct System {
     egr_acc: [f64; 2],
     egr_acc0: [f64; 2],
     egr_series: std::collections::VecDeque<EgrRecord>,
+    /// A/F センサ（S-18）
+    sens: Vec<SensorRt>,
+}
+
+/// A/F センサの状態（S-18）：ポンプ電流 I_p（状態量）と段の初めの値，右辺，ステップの初めの値，瞬時の値，
+/// サイクルの積算 [∫φ_s dt，∫I_p dt，∫dt] と「無い」時間があったか，それらのステップの初めの値，記録．
+struct SensorRt {
+    probe: crate::sensor::SensorProbe,
+    ip: f64,
+    ip0: f64,
+    k: f64,
+    saved: f64,
+    st: crate::sensor::SensorState,
+    warm: Warm,
+    acc: [f64; 3],
+    none: bool,
+    acc0: [f64; 3],
+    none0: bool,
+    series: std::collections::VecDeque<crate::sensor::SensorRecord>,
 }
 
 impl System {
@@ -325,7 +346,13 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors } = parts;
+        for sp in &sensors {
+            let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
+            if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
+                return Err(SystemError::Config("A/F センサ：6 成分の気体の管のセルに置く．時定数は 1 ms 以上，感度と基準の圧力は正"));
+            }
+        }
         if egr_probe.is_some_and(|e| e.pipe >= pipes.len()) {
             return Err(SystemError::Config("EGR 率を測る管の番号が無い"));
         }
@@ -489,7 +516,19 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default() };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![] };
+        // A/F センサ：初めの値は初めの気体の定常の値（S-18 の手順 4 の 1）
+        for sp in sensors {
+            let st0 = crate::sensor::SensorState { ip: 0.0, ip_ss: 0.0, phi_s: None, x: [0.0; 3], p: 0.0 };
+            let mut rt = SensorRt { probe: sp, ip: 0.0, ip0: 0.0, k: 0.0, saved: 0.0, st: st0, warm: Warm::default(), acc: [0.0; 3], none: false, acc0: [0.0; 3], none0: false, series: Default::default() };
+            if s.sensor_eval(&mut rt, true).is_err() {
+                return Err(SystemError::Config("A/F センサの位置の初めの気体の組成が求まらない"));
+            }
+            rt.ip = rt.st.ip_ss;
+            rt.st.ip = rt.ip;
+            rt.st.phi_s = sp.cfg.phi_from_current(rt.ip);
+            s.sens.push(rt);
+        }
         if let Some(en) = s.engine {
             s.rot = [en.theta0, en.omega(), 0.0];
             s.ex_next = en.theta0 + crate::engine::CYCLE;
@@ -599,6 +638,35 @@ impl System {
         if let Some(d) = self.engine.as_mut().and_then(|e| e.dynamics.as_mut()) {
             d.dyno = dyno;
         }
+    }
+    /// A/F センサの瞬時の値と，サイクルごとの記録（古い順．S-18 の手順 7）．
+    pub fn sensor_state(&self, i: usize) -> crate::sensor::SensorState {
+        self.sens[i].st
+    }
+    pub fn sensor_series(&self, i: usize) -> impl Iterator<Item = &crate::sensor::SensorRecord> {
+        self.sens[i].series.iter()
+    }
+    pub fn n_sensors(&self) -> usize {
+        self.sens.len()
+    }
+    /// センサのポンプ電流を置く（テストで初めの値を作るとき）．
+    pub fn set_sensor_current(&mut self, i: usize, ip: f64) {
+        let rt = &mut self.sens[i];
+        rt.ip = ip;
+        rt.st.ip = ip;
+        rt.st.phi_s = rt.probe.cfg.phi_from_current(ip);
+    }
+    /// センサの位置のセルの気体から，定常のポンプ電流と右辺を求める（E-AF01，E-AF02．S-18 の手順 2〜4）．
+    /// `fresh` なら，セルの温度を保存量から求め直す（作った直後．管の熱物性がまだ求まっていない）．
+    fn sensor_eval(&self, rt: &mut SensorRt, fresh: bool) -> Result<(), ThermoFail> {
+        let rg = self.real.as_ref().ok_or(ThermoFail::OutOfRange)?;
+        let p = &self.pipes[rt.probe.pipe];
+        let (t, w) = if fresh { p.fresh_cell(rt.probe.cell)? } else { (p.temperature(rt.probe.cell), p.prim(rt.probe.cell)) };
+        let x = crate::sensor::mole_fractions(rg, t, w.rho, &w.y, &mut rt.warm)?;
+        let ip_ss = rt.probe.cfg.pump_current_ss(x, w.p); // E-AF01
+        rt.k = (ip_ss - rt.ip) / rt.probe.cfg.tau_s; // E-AF02
+        rt.st = crate::sensor::SensorState { ip: rt.ip, ip_ss, phi_s: rt.probe.cfg.phi_from_current(rt.ip), x, p: w.p }; // E-AF03
+        Ok(())
     }
     /// サイクルごとの EGR の記録（古い順．S-17 の手順 5）．
     pub fn egr_series(&self) -> impl Iterator<Item = &EgrRecord> {
@@ -775,6 +843,12 @@ impl System {
         self.rot_acc = self.rot_acc0;
         self.ex_acc = self.ex_acc0;
         self.egr_acc = self.egr_acc0;
+        for rt in self.sens.iter_mut() {
+            rt.ip = rt.saved;
+            rt.st.ip = rt.saved;
+            rt.acc = rt.acc0;
+            rt.none = rt.none0;
+        }
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -812,7 +886,17 @@ impl System {
         self.rot_acc0 = self.rot_acc;
         self.ex_acc0 = self.ex_acc;
         self.egr_acc0 = self.egr_acc;
+        for rt in self.sens.iter_mut() {
+            rt.saved = rt.ip;
+            rt.ip0 = rt.ip;
+            rt.acc0 = rt.acc;
+            rt.none0 = rt.none;
+        }
         let mut dt = dt_max;
+        // センサの応答（E-AF02）も時定数 τ_s の減衰（S-18 の手順 4 の 2）
+        for rt in &self.sens {
+            dt = dt.min(rt.probe.cfg.tau_s);
+        }
         // 気化（E-I03）は時定数 τ_ev の減衰なので，刻みを τ_ev 以下にする（RK3 の安定の範囲．小さい τ_ev を設定しても振動しない）
         for c in &self.cyls {
             if let Some(inj) = c.cfg.injection {
@@ -829,11 +913,10 @@ impl System {
         let w0 = self.rot[1];
         if let (Some(en), true) = (self.engine, w0 > 0.0) {
             dt = dt.min(en.dtheta_max / w0); // S-08 の手順 6
-            if self.ex_limit.is_some() || self.egr_probe.is_some() {
-                let d = self.ex_next - self.rot[0];
-                if d > 1e-6 * en.dtheta_max {
-                    dt = dt.min(d / w0);
-                }
+            // 系のサイクルの区切り（θ0 + 4πk）でステップを切る．サイクルごとの記録（S-16〜S-18）の有無で刻みが変わらないように，機関があればいつも切る（S-18 の手順 8，K-110）
+            let d = self.ex_next - self.rot[0];
+            if d > 1e-6 * en.dtheta_max {
+                dt = dt.min(d / w0);
             }
             // 噴射の始まりと終わりでステップがちょうど終わるように（S-11 の手順 2 の 1．丸めの大きさの残りは越えたものとする）
             let (th, tol) = (self.theta(), 1e-6 * en.dtheta_max);
@@ -893,6 +976,25 @@ impl System {
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
             self.rotation_rates(th_s, om_s, wgt, dt);
+            // A/F センサ：その段のセルの気体から右辺を求め，換算した当量比を段の重みで積む（S-18 の手順 4，7）
+            let mut sens = std::mem::take(&mut self.sens);
+            let mut bad = None;
+            for rt in sens.iter_mut() {
+                if self.sensor_eval(rt, false).is_err() {
+                    bad = Some((rt.probe.pipe, rt.probe.cell));
+                    break;
+                }
+                match rt.st.phi_s {
+                    Some(phi) => rt.acc[0] += wgt * dt * phi,
+                    None => rt.none = true,
+                }
+                rt.acc[1] += wgt * dt * rt.ip;
+                rt.acc[2] += wgt * dt;
+            }
+            self.sens = sens;
+            if let Some((pipe, cell)) = bad {
+                return Err(self.abort_all(SystemError::Pipe { pipe, error: Error::NonPhysical { cell, time: self.t } }));
+            }
             let en = self.engine;
             for i in 0..self.cyls.len() {
                 let c = &mut self.cyls[i];
@@ -990,6 +1092,9 @@ impl System {
                     c.q[j] = a * c.q0[j] + b * (c.q[j] + dt * c.k[j]);
                 }
             }
+            for rt in self.sens.iter_mut() {
+                rt.ip = a * rt.ip0 + b * (rt.ip + dt * rt.k);
+            }
             // 回転の状態量も同じ係数で（S-14 の手順 1．E-D01〜E-D03，E-D08）．回転数が一定なら ω と I_T は変えない（丸めで ω が動かないように）
             let n_rot = if self.engine.is_some_and(|e| e.dynamics.is_some_and(|d| !matches!(d.dyno, Dyno::Fixed))) { 3 } else { 1 };
             for j in 0..n_rot {
@@ -1052,9 +1157,13 @@ impl System {
         self.t += dt;
         self.steps += 1;
         let _ = omega;
+        for rt in self.sens.iter_mut() {
+            rt.st.ip = rt.ip;
+            rt.st.phi_s = rt.probe.cfg.phi_from_current(rt.ip);
+        }
         self.cycle_records(theta_start, self.rot[0], dt);
         // 系のサイクルの区切り（θ0 + 4πk）
-        if let (true, Some(en)) = (self.ex_limit.is_some() || self.egr_probe.is_some(), self.engine) {
+        if let Some(en) = self.engine {
             if self.rot[0] >= self.ex_next - 1e-6 * en.dtheta_max {
                 // 排気の温度の制限：目標の当量比を更新する（E-N02．S-16 の手順 3）
                 if let Some(x) = self.ex_limit {
@@ -1075,6 +1184,16 @@ impl System {
                     }
                     self.egr_series.push_back(EgrRecord { x_egr, m_egr, m_in });
                     self.egr_acc = [0.0; 2];
+                }
+                // A/F センサの 1 サイクルの平均（S-18 の手順 7．「無い」時間があったサイクルは平均も「無い」）
+                for rt in self.sens.iter_mut() {
+                    let phi_mean = (!rt.none && rt.acc[2] > 0.0).then(|| rt.acc[0] / rt.acc[2]);
+                    if rt.series.len() == crate::cylinder::N_REC {
+                        rt.series.pop_front();
+                    }
+                    rt.series.push_back(crate::sensor::SensorRecord { phi_mean, ip_mean: rt.acc[1] / rt.acc[2] });
+                    rt.acc = [0.0; 3];
+                    rt.none = false;
                 }
                 self.ex_next += crate::engine::CYCLE;
             }

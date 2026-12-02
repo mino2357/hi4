@@ -472,6 +472,21 @@ impl Pipe {
         self.temp[i]
     }
 
+    /// セルの温度と原始変数を，保存量から求め直す（管の状態は変えない．6 成分の気体のみ．A/F センサの初めの値に使う）．
+    pub fn fresh_cell(&self, i: usize) -> Result<(f64, Prim), crate::thermo::ThermoFail> {
+        let rgas = self.cfg.real.as_ref().ok_or(crate::thermo::ThermoFail::OutOfRange)?;
+        let rho = self.q[0][i];
+        let u = self.q[1][i] / rho;
+        let e = self.q[2][i] / rho - 0.5 * u * u;
+        let mut y = [0.0; NY];
+        for k in 0..NY {
+            y[k] = self.q[3 + k][i] / rho;
+        }
+        let mut warm = self.warm[i];
+        let (t, pr) = rgas.temperature(rho, e, &y, self.temp[i], &mut warm)?; // E-H01
+        Ok((t, Prim { rho, u, p: rho * pr.r * t, y }))
+    }
+
     /// セルの原始変数（E-P05〜E-P09）．6 成分の気体では，最後に原始変数を求めた時点の圧力．
     pub fn prim(&self, i: usize) -> Prim {
         let rho = self.q[0][i];
