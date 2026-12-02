@@ -386,7 +386,8 @@ fn measure_fuel_response() {
 fn long_k112_e_n05_common_inline4() {
     const DPHI: f64 = 0.002;
     let mut s = inline4(1.0, AfSensor::new(&RealGas::default()), FuelControl { common: true, g: vec![1.1; 4], ..Default::default() }, 0.0);
-    for _ in 0..45 {
+    // 31 サイクル目から幅に入る（45 サイクルで測った）．余裕を見て 36
+    for _ in 0..36 {
         s.step(CYCLE / OMEGA).unwrap();
     }
     let rec: Vec<_> = s.fuel_series().cloned().collect();
@@ -403,7 +404,8 @@ fn long_k113_e_n06_e_n08_inline4() {
     const DPHI: f64 = 0.002;
     let sensor = AfSensor { tau_s: 5e-3, ..AfSensor::new(&RealGas::default()) };
     let base = FuelControl { common: true, k_cyl: 0.6, theta_del: 120f64.to_radians(), g: vec![1.05, 1.0, 1.0, 0.95], ..Default::default() };
-    let n = 45;
+    // max|d| ≤ 0.002 が 17 サイクル目から続く（45 サイクルで測った）．余裕を見て 25
+    let n = 25;
     let (before, after) = std::thread::scope(|sc| {
         let h = sc.spawn(|| {
             let mut s = inline4(1.0, sensor, FuelControl { estimate: true, ..base.clone() }, 0.0);
