@@ -21,7 +21,7 @@ I_{p,ss} = G_{AF}\,f_p \sum_i \nu_i\,\tilde D_i\,x_i, \qquad \nu_{\mathrm{O_2}} 
 \frac{dI_p}{dt} = \frac{I_{p,ss} - I_p}{\tau_s}
 ```
 
-### E-AF03：出力から換算した当量比（基準の組成の気体で，圧力が $p_{ref}$ のとき，気体の当量比に一致するように定める．基準の組成 $x_i^{ref}(\phi)$：$\phi \le 1$ は完全燃焼で $x_{\mathrm{O_2}} = a(1 - \phi)/(\phi\,y/4 + 4.773\,a)$，$a = 1 + y/4$．$\phi \gt 1$ は $\mathrm{O_2}$ が $0$ で，CO と $\mathrm{H_2}$ は C，H，O の収支と $x_{\mathrm{H_2O}}\,x_{\mathrm{CO}}/(x_{\mathrm{CO_2}}\,x_{\mathrm{H_2}}) = K_{ref}$ から決まる）
+### E-AF03：出力から換算した当量比（基準の組成の気体で，圧力が $p_{ref}$ のとき，気体の当量比に一致するように定める．基準の組成 $x_i^{ref}(\phi)$：$\phi \le 1$ は完全燃焼で $x_{\mathrm{O_2}} = a(1 - \phi)/(\phi\,y/4 + 4.76\,a)$，$a = 1 + y/4$（空気は $\mathrm{O_2} : \mathrm{N_2} = 1 : 3.76$．熱の性質の空気と同じ）．$\phi \gt 1$ は $\mathrm{O_2}$ が $0$ で，CO と $\mathrm{H_2}$ は C，H，O の収支と $x_{\mathrm{H_2O}}\,x_{\mathrm{CO}}/(x_{\mathrm{CO_2}}\,x_{\mathrm{H_2}}) = K_{ref}$ から決まる）
 - defines: phi_s
 - uses: Ip G_af D_i K_ref y_HC
 

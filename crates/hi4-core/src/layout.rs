@@ -80,6 +80,8 @@ pub struct Inline4 {
     pub egr: Option<Egr>,
     /// A/F センサ（S-18）：排気管（管 9）の合流部の出口からの距離 [m] と設定．`None` なら置かない
     pub sensor: Option<(f64, crate::sensor::AfSensor)>,
+    /// 燃料の制御（S-19）．センサは `sensor` の 0 番
+    pub fuel: Option<crate::fuel::FuelControl>,
 }
 
 impl Inline4 {
@@ -109,6 +111,7 @@ impl Inline4 {
             exhaust_limit: None,
             egr: None,
             sensor: None,
+            fuel: None,
         }
     }
 
@@ -240,6 +243,7 @@ impl Inline4 {
             exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: true, ..x }),
             egr_probe: self.egr.map(|_| crate::system::EgrProbe { pipe: Self::PIPE_EGR, left: false }),
             sensors,
+            fuel: self.fuel.clone(),
             ..Default::default()
         })
     }

@@ -547,6 +547,9 @@ pub struct Cylinder {
     afst: f64,
     /// 系が与える目標の当量比 φ_t（排気の温度の制限．S-16 の手順 4）．あれば設定の値の代わりに使う
     pub(crate) phi_override: Option<f64>,
+    /// 噴射量の倍率 $g_n(1 + c_{com} + c_n)$（E-N04．S-19．制御が無ければ 1）と，最後の噴射の指令 $m_{ref}$
+    pub(crate) fuel_mult: f64,
+    m_ref: f64,
 }
 
 /// 比熱が一定の気体の比エントロピー（定数を除く）．
@@ -559,7 +562,7 @@ impl Cylinder {
     pub fn new(cfg: CylinderConfig, init: &CylinderInit, th_n: f64, gas: &Gas, real: &Option<RealGas>) -> Result<Self, ThermoFail> {
         stub!();
         let v = cfg.geom.volume(th_n);
-        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0, m_cmd: 0.0, m_a_last: 0.0, afst: f64::NAN, phi_override: None };
+        let mut c = Cylinder { cfg, q: [0.0; NQC], q0: [0.0; NQC], k: [0.0; NQC], st: CylinderState::default(), acc: Acc::default(), acc0: Acc::default(), last: None, last0: None, series: std::collections::VecDeque::with_capacity(N_REC), work_sum: 0.0, work_sum0: 0.0, heat_sum: 0.0, heat_sum0: 0.0, burn: BurnState::default(), burn0: BurnState::default(), wref: (0.0, 0.0, 0.0), made: [0.0; 2], warm_eq: Warm::default(), saved: [0.0; NQC], saved_st: CylinderState::default(), warm_u: Warm::default(), warm_b: Warm::default(), inj_on: false, inj_on0: false, h_fl: 0.0, inj_sum: 0.0, inj_sum0: 0.0, m_cmd: 0.0, m_a_last: 0.0, afst: f64::NAN, phi_override: None, fuel_mult: 1.0, m_ref: 0.0 };
         // 圧力と温度からの密度，比内部エネルギー，比エントロピー
         let state = |t: f64, y: &[f64; NY], w: &mut Warm| -> Result<(f64, f64, f64), ThermoFail> {
             match real {
@@ -1136,6 +1139,11 @@ impl Cylinder {
     }
 
     /// 噴射の出来事（S-11 の手順 2）：ステップの初めの気筒のクランク角 `th` で，噴射の期間の中かを決める．境目までの残りが `tol` より小さければ越えたものとする．
+    /// 最後の噴射の指令 $m_{ref}$ と噴射量 $m_{inj}$ [kg]（E-N03，E-N04）．
+    pub fn injection_command(&self) -> (f64, f64) {
+        (self.m_ref, self.m_cmd)
+    }
+
     pub(crate) fn inj_event(&mut self, th: f64, tol: f64) {
         let Some(inj) = self.cfg.injection else { return };
         let pos = (th - inj.theta_inj).rem_euclid(CYCLE);
@@ -1143,10 +1151,11 @@ impl Cylinder {
         if on && !self.inj_on {
             self.acc.inj_s = th;
             // E-N03，E-N04：噴射量の指令（補正 0，ばらつき 1．S-15 の手順 3）
-            self.m_cmd = match inj.phi_target.map(|p| self.phi_override.unwrap_or(p)) {
+            self.m_ref = match inj.phi_target.map(|p| self.phi_override.unwrap_or(p)) {
                 Some(phi) if self.afst.is_finite() && self.afst > 0.0 => phi * self.m_a_last.max(0.0) / self.afst, // E-N03
                 _ => inj.m_inj,
-            }; // E-N04（g_n = 1，c_com = c_n = 0）
+            };
+            self.m_cmd = self.fuel_mult * self.m_ref; // E-N04（倍率は系が決める．制御が無ければ 1）
         }
         if !on && self.inj_on {
             self.acc.inj_e = th;

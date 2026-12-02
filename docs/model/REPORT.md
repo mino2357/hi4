@@ -600,7 +600,7 @@
 | E-D08 | 動力計の制御の積分の項（初めは $0$） | – | ○ |  |
 | E-AF01 | 定常のポンプ電流（拡散層を通る各種の流束から．$x_i$ はセンサの位置の気体のモル分率，$\tilde D_i$ は拡散係数の $\mathrm{O_2}$ に対する比（$\tilde D_{\mathrm{O_2}} = 1$），$f_p$ は圧力による変化） | K-107 |  |  |
 | E-AF02 | 応答（検出室と保護カバーの中の気体の入れ替わり） | K-109 K-110 | ○ |  |
-| E-AF03 | 出力から換算した当量比（基準の組成の気体で，圧力が $p_{ref}$ のとき，気体の当量比に一致するように定める．基準の組成 $x_i^{ref}(\phi)$：$\phi \le 1$ は完全燃焼で $x_{\mathrm{O_2}} = a(1 - \phi)/(\phi\,y/4 + 4.773\,a)$，$a = 1 + y/4$．$\phi \gt 1$ は $\mathrm{O_2}$ が $0$ で，CO と $\mathrm{H_2}$ は C，H，O の収支と $x_{\mathrm{H_2O}}\,x_{\mathrm{CO}}/(x_{\mathrm{CO_2}}\,x_{\mathrm{H_2}}) = K_{ref}$ から決まる） | K-108 |  |  |
+| E-AF03 | 出力から換算した当量比（基準の組成の気体で，圧力が $p_{ref}$ のとき，気体の当量比に一致するように定める．基準の組成 $x_i^{ref}(\phi)$：$\phi \le 1$ は完全燃焼で $x_{\mathrm{O_2}} = a(1 - \phi)/(\phi\,y/4 + 4.76\,a)$，$a = 1 + y/4$（空気は $\mathrm{O_2} : \mathrm{N_2} = 1 : 3.76$．熱の性質の空気と同じ）．$\phi \gt 1$ は $\mathrm{O_2}$ が $0$ で，CO と $\mathrm{H_2}$ は C，H，O の収支と $x_{\mathrm{H_2O}}\,x_{\mathrm{CO}}/(x_{\mathrm{CO_2}}\,x_{\mathrm{H_2}}) = K_{ref}$ から決まる） | K-108 |  |  |
 | E-S01 | 軸の運動方程式（トルクの形．$\omega_{tc} \gt 0$ では $P/\omega_{tc}$．$\omega_{tc} = 0$ では極限で，$P_c/\omega_{tc} = 0$（E-C08 は $\omega_{tc}^2$ に比例），$P_t/\omega_{tc} = \eta_{t,max}\,\dfrac{D_t}{C_s\,\nu_{opt}}\,\dot m_t\,\Delta h_s$（E-T06 の速度比 $\nu \to 0$ の傾き．twin-scroll では流れごとの和）．軸は逆に回らない：$\omega_{tc} = 0$ で右辺が負なら $d\omega_{tc}/dt = 0$） | K-12 K-13 | ○ |  |
 | E-M01 | 軸の仕事の釣り合い | K-10 K-11 |  |  |
 | E-M02 | 流量の連続 | K-10 |  |  |
