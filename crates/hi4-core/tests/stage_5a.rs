@@ -311,6 +311,40 @@ fn k05_e_c05_deep_surge_finite() {
         println!("K-05（6 成分 {real}）：流量 {lo:.4}〜{hi:.4} kg/s，逆流の時間 {:.4} s，出口の圧力の最大 {:.1} kPa，温度 {:.1} K", s.compressor_reverse_time(0), pmax / 1e3, s.volume_state(1).t);
         assert!(lo < 0.0 && s.compressor_reverse_time(0) > 0.0, "K-05：逆流が起きていない");
     }
+    // 入口を有限の容積（2 L．大気へ弁 5e-4 m² でつなぐ．空気清浄器と吸気の管の代わり）にして，逆流で戻る気体（σU² の仕事を受ける）が入口の容積をどこまで熱するかを記録する（判定しない．S-20 の手順 9）
+    for n in [150e3, 200e3] {
+        let mut s = build(
+            vec![vol("入口", 2e-3, P_ATM, T_ATM), vol("出口", 3e-3, P_ATM, T_ATM), vol("大気", BIG, P_ATM, T_ATM)],
+            vec![comp(0, 1, rpm(n), 0.0)],
+            vec![VolumeValve { a: 1, b: 2, area: 2e-5 }, VolumeValve { a: 2, b: 0, area: 5e-4 }],
+            false,
+        );
+        let (mut tmax, mut tsum, mut k, mut t2max) = (0.0f64, 0.0, 0, 0.0f64);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        while s.time() < 0.3 {
+            s.step(2e-5).unwrap();
+            let (vi, vo) = (s.volume_state(0), s.volume_state(1));
+            assert!(vi.t.is_finite() && vi.t > 0.0 && vi.p > 0.0, "K-05：入口の容積の状態が有限で正でない");
+            if s.time() > 0.1 {
+                tmax = tmax.max(vi.t);
+                t2max = t2max.max(vo.t);
+                tsum += vi.t;
+                k += 1;
+                let m = s.compressor_state(0).mdot;
+                lo = lo.min(m);
+                hi = hi.max(m);
+            }
+        }
+        let su2 = CompressorConfig::default().sigma * (0.5 * CompressorConfig::default().d_c * rpm(n)).powi(2);
+        println!(
+            "K-05 入口 2 L（{:.0} krpm，σU² {:.1} kJ/kg = 比熱が一定で {:.1} K）：0.1〜0.3 s の入口の温度 平均 {:.1} K，最大 {tmax:.1} K，出口の温度の最大 {t2max:.1} K，流量 {lo:.4}〜{hi:.4} kg/s，逆流の割合 {:.3}",
+            n / 1e3,
+            su2 / 1e3,
+            su2 / Gas::air().cp(),
+            tsum / k as f64,
+            s.compressor_reverse_time(0) / s.time()
+        );
+    }
 }
 
 /// 釣り合いの保存（判定 A）：閉じた系（入口の容積 → コンプレッサ → 出口の容積 → 弁 → 入口の容積．6 成分の気体）で，サージ（逆流）を含む運転で，
