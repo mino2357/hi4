@@ -499,6 +499,22 @@ impl RealGas {
         Err(ThermoFail::Equilibrium)
     }
 
+    /// 組成を凍結した混合気（10 種のモル数 `n` [mol/kg] と燃料の蒸気 `nf` [mol/kg]）の，温度 `t` での比 enthalpy [J/kg] と，
+    /// 圧力と混合の項を除いた比エントロピー $\sum_j n_j \bar s_j^\circ(T)$ [J/(kg·K)]（S-20 の手順 4 の 2．コンプレッサの等エントロピーの圧縮）．
+    pub fn frozen_hs(&self, n: &[f64; NS], nf: f64, t: f64) -> (f64, f64) {
+        let at = AtT::new(t);
+        let (mut h, mut s) = (0.0, 0.0);
+        for j in 0..NS {
+            h += n[j] * at.h[j];
+            s += n[j] * (at.h[j] - at.g[j]);
+        }
+        if nf > 0.0 {
+            h += nf * h_rt(&self.fuel, t);
+            s += nf * s_r(&self.fuel, t);
+        }
+        (RU * t * h, RU * s)
+    }
+
     /// 温度と密度での組成（10 種のモル数 [mol/kg]）．低温は代数，高温は平衡，その間は 3 次式で混ぜる．
     pub fn composition(&self, t: f64, rho: f64, y: &[f64; NY], warm: &mut Warm) -> Result<[f64; NS], ThermoFail> {
         self.composition_at(&AtT::new(t), t, rho, y, warm)

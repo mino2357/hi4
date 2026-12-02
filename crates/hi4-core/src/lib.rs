@@ -24,6 +24,7 @@ pub mod fuel;
 pub mod sensor;
 pub mod system;
 pub mod thermo;
+pub mod turbo;
 pub mod wall;
 
 /// 運ぶ成分の数：基底の 4 成分（0 未燃の空気，1 燃料の蒸気，2 既燃ガスの空気由来，3 既燃ガスの燃料由来．和は 1）と，その中の内訳の CO（4），NO（5）．
@@ -46,4 +47,5 @@ pub use system::{exhaust_mean, phi_target_update, steady_start, Dynamics, Dyno, 
 pub use fuel::{FuelControl, FuelRecord};
 pub use sensor::{AfSensor, SensorProbe, SensorRecord, SensorState};
 pub use thermo::RealGas;
+pub use turbo::{Compressor, CompressorConfig, CompressorState, VolumeValve};
 pub use wall::{Friction, Heat, WallMass};
