@@ -256,4 +256,4 @@
 | `docs/changes/2026-12-02-impl-stage4e.md` | 2516 |
 | `docs/changes/2026-12-02-impl-stage4f.md` | 3874 |
 | `docs/changes/2026-12-02-impl-stage4g.md` | 5685 |
-| `docs/changes/2026-12-02-test-time.md` | 2449 |
+| `docs/changes/2026-12-02-test-time.md` | 2450 |
