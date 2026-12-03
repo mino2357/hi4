@@ -43,9 +43,17 @@ fn pipe(g: &RealGas, len: f64, n: usize) -> (PipeConfig, Vec<Prim>) {
     (c, vec![Prim { rho: rho_pt(g, P_ATM, 300.0, &Y_AIR), u: 0.0, p: P_ATM, y: Y_AIR }; n])
 }
 
-fn atm() -> Link {
-    Link::Fixed(EndConfig { psi: 1.0, p0: P_ATM, t0: 300.0, y0: Y_AIR })
+fn atm_end() -> EndConfig {
+    EndConfig { psi: 1.0, p0: P_ATM, t0: 300.0, y0: Y_AIR }
 }
+
+fn atm() -> Link {
+    Link::Fixed(atm_end())
+}
+
+/// K-113 の系の排気管の出口の開口の比（ψ 0.5 で φ̄_s ≈ 1.003，共通の補正 ≈ +0.007．ψ 0.7 では大気の混入が残り，
+/// 11 サイクル目の d_n が幅を外れた．ψ 1 では φ̄_s 0.758 で共通の補正が上限 +0.25 に張り付く．測った．2026-12-03）
+const PSI_TAIL: f64 = 0.5;
 
 /// 試験の機関（3000 rpm）．制御の試験なので，クランク角の刻みの上限を 1° にして速くする（管の CFL の条件はそのまま）．
 fn engine() -> Engine {
@@ -72,6 +80,8 @@ fn single(sensor: Option<AfSensor>, fuel: Option<FuelControl>) -> System {
 
 /// 2 気筒（点火の間隔 2π）．排気の枝管が容積（1 L）にまとまり，1 本の排気管につながる．センサは容積の出口の近く（セル 1）．
 /// 普段の verify の時間に入れるため，合流部（S-06）でなく容積でまとめる（どの気筒の排気も同じ 1 か所のセンサを通るのは同じ）．
+/// 排気管の大気の端は開口の比 `PSI_TAIL` で絞る（消音器の代わり）．絞らないと，排気の脈動の負圧で大気が排気管を逆流してセンサまで届き，
+/// 排気弁を出た気体が φ 1.25 でもセンサは φ̄_s 0.758 と読んで，共通の補正が上限に張り付く（測った．2026-12-03）．
 fn twin(sensor: AfSensor, fuel: FuelControl) -> System {
     let g = RealGas::default();
     let init = || CylinderInit { p: P_ATM, t: 300.0, y: Y_AIR, burned: None };
@@ -84,7 +94,7 @@ fn twin(sensor: AfSensor, fuel: FuelControl) -> System {
             [atm(), Link::Cylinder { index: 1, intake: true }],
             [Link::Cylinder { index: 0, intake: false }, Link::Volume { index: 0, psi: 1.0 }],
             [Link::Cylinder { index: 1, intake: false }, Link::Volume { index: 0, psi: 1.0 }],
-            [Link::Volume { index: 0, psi: 1.0 }, atm()],
+            [Link::Volume { index: 0, psi: 1.0 }, Link::Fixed(EndConfig { psi: PSI_TAIL, ..atm_end() })],
         ],
         engine: Some(engine()),
         sensors: vec![SensorProbe { pipe: 4, cell: 1, cfg: sensor }],
@@ -175,7 +185,8 @@ fn k113_e_n06_e_n08_per_cylinder_correction() {
     // θ_del は，0°，90°，180°，270° を試して最も速く収まった 90°（この系の値．4 気筒の標準の系の値とは違う）
     let fuel = FuelControl { common: true, per_cyl: true, k_c: 0.25, k_cyl: 1.0, theta_del: 90f64.to_radians(), g: vec![1.05, 0.95], ..Default::default() };
     let mut s = twin(sensor, fuel);
-    for _ in 0..12 {
+    // d_n が幅に入るのは 11 サイクル目から（測った）．最後の 3 サイクル（11〜13）で判定する
+    for _ in 0..11 {
         s.step(CYCLE / OMEGA).unwrap();
     }
     // 最後の 2 サイクルは，ステップの終わりごとの (θ, φ_s) を記録する（E-N06 の定義どおりかを，テストの側で積み直して確かめる）
@@ -191,6 +202,8 @@ fn k113_e_n06_e_n08_per_cylinder_correction() {
     println!("K-113：補正の後の気筒ごとの当量比（筒内）{:?}", (0..2).map(|k| s.cylinder(k).last_cycle().map(|r| r.phi_c).unwrap_or(f64::NAN)).collect::<Vec<_>>());
     let rec: Vec<_> = s.fuel_series().cloned().collect();
     for r in &rec[rec.len() - 3..] {
+        // 試験の条件：共通の補正が上限と下限に張り付いていない（センサが排気を読んでいる正常の域で，気筒ごとの補正を確かめる）
+        assert!(r.c_com.abs() < 0.5 * FuelControl::default().c_max, "K-113 の試験の条件：共通の補正 {:+.4} が範囲の端に近い", r.c_com);
         let d = r.d.as_ref().expect("周期定常のずれの推定");
         for (k, &x) in d.iter().enumerate() {
             judge_c(&format!("K-113 気筒 {} の d_n", k + 1), x, DPHI);
