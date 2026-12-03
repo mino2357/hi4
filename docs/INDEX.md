@@ -266,4 +266,4 @@
 | `docs/changes/2026-12-03-impl-stage5b.md` | 3411 |
 | `docs/changes/2026-12-03-impl-stage5c.md` | 5641 |
 | `docs/changes/2026-12-03-impl-stage5d.md` | 3017 |
-| `docs/changes/2026-12-03-impl-stage5e.md` | 2504 |
+| `docs/changes/2026-12-03-impl-stage5e.md` | 3338 |
