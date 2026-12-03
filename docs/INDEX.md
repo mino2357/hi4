@@ -270,5 +270,5 @@
 | `docs/changes/2026-12-03-impl-stage5d.md` | 3017 |
 | `docs/changes/2026-12-03-impl-stage5e.md` | 3338 |
 | `docs/changes/2026-12-03-impl-stage5f.md` | 2028 |
-| `docs/changes/2026-12-03-impl-stage5g.md` | 4475 |
+| `docs/changes/2026-12-03-impl-stage5g.md` | 5270 |
 | `docs/changes/2026-12-03-test-time-2.md` | 3259 |
