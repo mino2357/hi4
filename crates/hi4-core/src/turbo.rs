@@ -814,3 +814,64 @@ pub struct TwinRecord {
     pub rev: [f64; 2],
     pub fwd: [f64; 2],
 }
+
+// ───────────────────────── スロットルの動きと再循環弁（段階 5f．仕様 S-25．E-TH01〜E-TH03） ─────────────────────────
+
+/// スロットルの動き（S-25 の手順 1）：管の番号と端（容積につないだ端），動かす前と後の開口の比，動かし始める時刻 [s]，動かす時間 [s]．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThrottleMove {
+    pub pipe: usize,
+    pub left: bool,
+    pub psi0: f64,
+    pub psi1: f64,
+    pub t0: f64,
+    pub t_th: f64,
+}
+
+impl ThrottleMove {
+    pub fn valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.psi0) && (0.0..=1.0).contains(&self.psi1) && self.t0.is_finite() && self.t_th > 0.0 && self.t_th.is_finite()
+    }
+}
+
+/// E-TH01：時刻 `t` のスロットルの開口の比（初めと終わりの速さが 0 の 3 次式）．
+pub fn throttle_psi(m: &ThrottleMove, t: f64) -> f64 {
+    let tau = ((t - m.t0) / m.t_th).clamp(0.0, 1.0);
+    if tau >= 1.0 {
+        return m.psi1; // 終わりの値をちょうど（ψ0 + (ψ1 − ψ0)·1 の丸めを入れない）
+    }
+    m.psi0 + (m.psi1 - m.psi0) * tau * tau * (3.0 - 2.0 * tau) // E-TH01
+}
+
+/// 再循環弁（S-25 の手順 2）：容積の間の弁の番号（コンプレッサの出口の容積 → 入口の容積），圧力差を測るスロットルの直前の容積とサージタンクの番号，
+/// 最大の面積 $A_{rv,max}$ [m²]（既定 $3.0\times10^{-4}$），開く圧力差 $\Delta p_o$（既定 30 kPa）と閉じる圧力差 $\Delta p_c$（既定 10 kPa）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recirc {
+    pub valve: usize,
+    pub up: usize,
+    pub st: usize,
+    pub a_max: f64,
+    pub dp_open: f64,
+    pub dp_close: f64,
+}
+
+impl Recirc {
+    pub const A_MAX: f64 = 3.0e-4;
+    pub const DP_OPEN: f64 = 30.0e3;
+    pub const DP_CLOSE: f64 = 10.0e3;
+    /// 設定が正しいか（利用者の指摘：0 ≤ 閉じる圧力差 < 開く圧力差，面積は正）．
+    pub fn valid(&self) -> bool {
+        self.a_max > 0.0 && self.a_max.is_finite() && self.dp_close >= 0.0 && self.dp_close < self.dp_open && self.dp_open.is_finite()
+    }
+}
+
+/// E-TH02：再循環弁の開閉（圧力差が $\Delta p_o$ を超えると開き，$\Delta p_c$ を下回ると閉じる．その間は前のまま）．
+pub fn recirc_update(open: bool, dp: f64, dp_open: f64, dp_close: f64) -> bool {
+    if dp > dp_open {
+        true
+    } else if dp < dp_close {
+        false
+    } else {
+        open // E-TH02
+    }
+}

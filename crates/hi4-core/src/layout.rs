@@ -84,6 +84,8 @@ pub struct Inline4 {
     pub fuel: Option<crate::fuel::FuelControl>,
     /// 過給（S-22）．`None` なら過給の経路を置かない
     pub turbo: Option<TurboSetup>,
+    /// スロットルの動き（S-25．過給の系だけ）：動かした後の開口の比，動かし始める時刻 [s]，動かす時間 [s]．動かす前は `intake_psi`
+    pub throttle_move: Option<(f64, f64, f64)>,
 }
 
 /// 4 気筒の系の過給の設定（S-22 の手順 3，4，6．既定は推定）．
@@ -116,6 +118,8 @@ pub struct TurboSetup {
     pub intercooler: Option<Intercooler>,
     /// twin-scroll（S-24）：気筒 1・4 と気筒 2・3 の排気を分ける．偽なら single-scroll
     pub twin: bool,
+    /// 再循環弁（S-25）：最大の面積 [m²]，開く圧力差と閉じる圧力差 [Pa]．`None` なら置かない
+    pub recirc: Option<(f64, f64, f64)>,
 }
 
 /// インタークーラ（S-23 の手順 1，2，5．既定は推定）：中心部の長さ [m]，開口の断面積 [m²]，水力直径 [m]，壁温 [K]，熱伝達と摩擦の倍率，出口のタンクの容積 [m³]．
@@ -175,6 +179,7 @@ impl Default for TurboSetup {
             sensor_downstream: false,
             intercooler: None,
             twin: false,
+            recirc: None,
         }
     }
 }
@@ -208,6 +213,7 @@ impl Inline4 {
             sensor: None,
             fuel: None,
             turbo: None,
+            throttle_move: None,
         }
     }
 
@@ -476,6 +482,14 @@ impl Inline4 {
         en.dtheta_max = self.dtheta_max;
         en.dynamics = self.dynamics;
         let w0 = sm.omega;
+        let mut valves = match twin {
+            None => vec![crate::turbo::VolumeValve { a: 3, b: 4, area: sm.a_wg }],
+            Some((_, vb)) => vec![crate::turbo::VolumeValve { a: 3, b: 4, area: 0.5 * sm.a_wg }, crate::turbo::VolumeValve { a: vb, b: 4, area: 0.5 * sm.a_wg }],
+        };
+        let n_wg = valves.len();
+        if tc.recirc.is_some() {
+            valves.push(crate::turbo::VolumeValve { a: 2, b: 1, area: 0.0 });
+        }
         System::build(SystemParts {
             pipes,
             volumes,
@@ -492,10 +506,10 @@ impl Inline4 {
             fuel: self.fuel.clone(),
             compressors: vec![crate::turbo::Compressor { inlet: 1, outlet: 2, cfg: tc.comp, omega: w0, mdot0: 0.0 }],
             turbines: vec![crate::turbo::Turbine { inlet: 3, inlet2: twin.map(|t| t.1), outlet: 4, cfg: tc.turb, omega: w0 }],
-            valves: match twin {
-                None => vec![crate::turbo::VolumeValve { a: 3, b: 4, area: sm.a_wg }],
-                Some((_, vb)) => vec![crate::turbo::VolumeValve { a: 3, b: 4, area: 0.5 * sm.a_wg }, crate::turbo::VolumeValve { a: vb, b: 4, area: 0.5 * sm.a_wg }],
-            },
+            valves,
+            // 再循環弁（S-25）：コンプレッサの出口の容積 → 入口の容積．圧力差はスロットルの直前の容積とサージタンク
+            recirc: tc.recirc.map(|(a_max, dp_open, dp_close)| crate::turbo::Recirc { valve: n_wg, up: throttle_vol, st: 0, a_max, dp_open, dp_close }),
+            throttle: self.throttle_move.map(|(psi1, t0, t_th)| crate::turbo::ThrottleMove { pipe: 0, left: true, psi0: self.intake_psi, psi1, t0, t_th }),
             shafts: vec![crate::turbo::Shaft { compressor: 0, turbine: 0, i_tc: tc.i_tc, eta_m: tc.eta_m, omega0: w0 }],
             boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control }),
             intercooler: tc.intercooler.map(|ic| crate::turbo::IcProbe { pipe: Self::PIPE_IC, tank_in: 2, tank_out: 5, tw: ic.tw }),
