@@ -112,6 +112,43 @@ pub struct TurboSetup {
     pub v_t4: f64,
     /// A/F センサをタービンの下流（尾管）に置く（偽なら上流の排気管）
     pub sensor_downstream: bool,
+    /// インタークーラ（S-23）．`None` なら置かない
+    pub intercooler: Option<Intercooler>,
+}
+
+/// インタークーラ（S-23 の手順 1，2，5．既定は推定）：中心部の長さ [m]，開口の断面積 [m²]，水力直径 [m]，壁温 [K]，熱伝達と摩擦の倍率，出口のタンクの容積 [m³]．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Intercooler {
+    pub length: f64,
+    pub area: f64,
+    pub d_h: f64,
+    pub tw: f64,
+    pub kh: f64,
+    pub kf: f64,
+    pub v_out: f64,
+}
+
+impl Default for Intercooler {
+    fn default() -> Self {
+        Intercooler { length: 0.3, area: 4.0e-3, d_h: 4.0e-3, tw: 320.0, kh: 1.0, kf: 1.0, v_out: 1.0e-3 }
+    }
+}
+
+impl Intercooler {
+    /// 中心部の管（S-07 の担体と同じ形．$(f\,Re)_{lam}$ = 14.2．壁温は一定．S-23 の手順 1）．
+    pub fn core(&self, gas: Gas, dx: f64) -> PipeConfig {
+        let n = ((self.length / dx).round() as usize).max(3);
+        let mut c = PipeConfig::monolith(gas, n, self.length, self.area, 1.0, self.d_h);
+        if let Some(f) = c.friction.as_mut() {
+            f.kf = self.kf;
+        }
+        c.heat = Some(crate::wall::Heat { kh: self.kh, tw: self.tw });
+        c
+    }
+    fn valid(&self) -> bool {
+        let pos = |x: f64| x > 0.0 && x.is_finite();
+        pos(self.length) && pos(self.area) && pos(self.d_h) && pos(self.tw) && pos(self.v_out) && self.kh >= 0.0 && self.kh.is_finite() && self.kf >= 0.0 && self.kf.is_finite()
+    }
 }
 
 impl Default for TurboSetup {
@@ -134,6 +171,7 @@ impl Default for TurboSetup {
             v_t3: 0.5e-3,
             v_t4: 0.5e-3,
             sensor_downstream: false,
+            intercooler: None,
         }
     }
 }
@@ -323,6 +361,8 @@ impl Inline4 {
     /// 10 尾管（タービンの出口の容積 → 大気），11 吸気の入口の管（大気 → コンプレッサの入口の容積）．容積：0 サージタンク，1 コンプレッサの入口，2 コンプレッサの出口，
     /// 3 タービンの入口，4 タービンの出口．弁 0 はウェイストゲート（S-22 の手順 3）．
     pub const PIPE_AIR: usize = 11;
+    /// インタークーラの中心部の管の番号（S-23．コンプレッサの出口の容積 → インタークーラの出口のタンク（容積 5））．
+    pub const PIPE_IC: usize = 12;
     pub const PIPE_TAIL_TURBO: usize = 10;
 
     fn build_turbo(&self) -> Result<System, SystemError> {
@@ -355,11 +395,26 @@ impl Inline4 {
         pipes.push(mk(&self.exhaust_pipe, &Y_AIR));
         pipes.push(mk(&tc.tail_pipe, &Y_AIR));
         pipes.push(mk(&tc.air_pipe, &self.y_intake));
+        if let Some(ic) = tc.intercooler {
+            if !ic.valid() {
+                return Err(SystemError::Config("インタークーラ：長さ，面積，水力直径，壁温，出口のタンクの容積は正で有限，倍率は 0 以上の有限"));
+            }
+            let mut c = ic.core(Gas::air(), self.dx);
+            c.real = self.real.clone();
+            let n = c.dx.len();
+            let rho = self.density(p, t, &self.y_intake);
+            pipes.push((c, vec![Prim { rho, u: 0.0, p, y: self.y_intake }; n]));
+        }
         let v = |name: &str, vol: f64, y: [f64; NY]| (VolumeConfig { name: name.into(), volume: vol, wall: None }, VolumeInit { p, t, y });
-        let volumes = vec![v("サージタンク", self.surge_volume, self.y_intake), v("コンプレッサの入口", tc.v_c1, self.y_intake), v("コンプレッサの出口", tc.v_c2, self.y_intake), v("タービンの入口", tc.v_t3, Y_AIR), v("タービンの出口", tc.v_t4, Y_AIR)];
+        let mut volumes = vec![v("サージタンク", self.surge_volume, self.y_intake), v("コンプレッサの入口", tc.v_c1, self.y_intake), v("コンプレッサの出口", tc.v_c2, self.y_intake), v("タービンの入口", tc.v_t3, Y_AIR), v("タービンの出口", tc.v_t4, Y_AIR)];
+        if let Some(ic) = tc.intercooler {
+            volumes.push(v("インタークーラの出口", ic.v_out, self.y_intake));
+        }
+        // 吸気管の上流のつなぎ先：インタークーラがあればその出口のタンク（容積 5），無ければコンプレッサの出口の容積（容積 2）
+        let throttle_vol = if tc.intercooler.is_some() { 5 } else { 2 };
         let atm = |y: [f64; NY]| if self.closed_ends { EndConfig::closed() } else { EndConfig { psi: 1.0, p0: p, t0: t, y0: y } };
         let surge = Link::Volume { index: 0, psi: 1.0 };
-        let mut links = vec![[Link::Volume { index: 2, psi: self.intake_psi }, surge]];
+        let mut links = vec![[Link::Volume { index: throttle_vol, psi: self.intake_psi }, surge]];
         for k in 0..4 {
             links.push([surge, Link::Cylinder { index: k, intake: true }]);
         }
@@ -369,6 +424,9 @@ impl Inline4 {
         links.push([Link::Junction { index: 0, phi: PI }, Link::Volume { index: 3, psi: 1.0 }]);
         links.push([Link::Volume { index: 4, psi: 1.0 }, Link::Fixed(atm(Y_AIR))]);
         links.push([Link::Fixed(atm(self.y_intake)), Link::Volume { index: 1, psi: 1.0 }]);
+        if tc.intercooler.is_some() {
+            links.push([Link::Volume { index: 2, psi: 1.0 }, Link::Volume { index: 5, psi: 1.0 }]);
+        }
         let geom = self.cylinder.geom;
         let cylinders = (0..4)
             .map(|k| {
@@ -415,6 +473,7 @@ impl Inline4 {
             valves: vec![crate::turbo::VolumeValve { a: 3, b: 4, area: sm.a_wg }],
             shafts: vec![crate::turbo::Shaft { compressor: 0, turbine: 0, i_tc: tc.i_tc, eta_m: tc.eta_m, omega0: w0 }],
             boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control }),
+            intercooler: tc.intercooler.map(|ic| crate::turbo::IcProbe { pipe: Self::PIPE_IC, tank_in: 2, tank_out: 5, tw: ic.tw }),
             ..Default::default()
         })
     }

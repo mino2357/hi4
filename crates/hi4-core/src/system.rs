@@ -151,6 +151,8 @@ pub struct SystemParts {
     pub shafts: Vec<crate::turbo::Shaft>,
     /// 過給圧の制御（S-22．機関が要る）
     pub boost: Option<crate::turbo::BoostControl>,
+    /// インタークーラの記録（S-23．機関が要る）
+    pub intercooler: Option<crate::turbo::IcProbe>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -346,6 +348,19 @@ pub struct System {
     shaft_work0: f64,
     /// 過給圧の制御（S-22）
     boost: Option<BoostRt>,
+    /// インタークーラの記録（S-23）
+    ic: Option<IcRt>,
+}
+
+/// インタークーラの記録の状態（S-23）：入口の面の $\int\dot m T$，$\int\dot m$，$\int\lvert\dot m\rvert$，出口の面の同じ 3 つ，$\int(p_{in} - p_{out})\,dt$，$\int dt$
+/// （段の重みで積む）とステップの初めの値，入口と出口のタンクの圧力の最小と最大（ステップの終わりの値），サイクルの記録．
+struct IcRt {
+    p: crate::turbo::IcProbe,
+    acc: [f64; 8],
+    acc0: [f64; 8],
+    pmin: [f64; 2],
+    pmax: [f64; 2],
+    series: std::collections::VecDeque<crate::turbo::IcRecord>,
 }
 
 /// 過給機の軸の状態（S-22）：角速度（状態量）とステップの初めの値，右辺，負になって 0 にした回数とステップの初めの値．
@@ -416,7 +431,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
@@ -444,6 +459,11 @@ impl System {
             let pos = |x: f64| x > 0.0 && x.is_finite();
             if !(b.volume < volumes.len() && b.valve < valves.len() && pos(b.p_target) && pos(b.a_max) && b.k_wg >= 0.0 && b.k_wg.is_finite() && engine.is_some()) {
                 return Err(SystemError::Config("過給圧の制御：サージタンクの容積と弁の番号，目標と面積の最大は正で有限，ゲインは 0 以上の有限，機関が要る"));
+            }
+        }
+        if let Some(ic) = intercooler {
+            if !(ic.pipe < pipes.len() && ic.tank_in < volumes.len() && ic.tank_out < volumes.len() && ic.tw > 0.0 && ic.tw.is_finite() && engine.is_some()) {
+                return Err(SystemError::Config("インタークーラの記録：管と容積の番号，壁温は正で有限，機関が要る"));
             }
         }
         for v in &valves {
@@ -639,7 +659,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default() }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default() }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
         s.fuel = fuel.map(|f| crate::fuel::FuelRt::new(f, n_cyl));
@@ -993,6 +1013,9 @@ impl System {
         if let Some(b) = self.boost.as_mut() {
             b.acc = b.acc0;
         }
+        if let Some(c) = self.ic.as_mut() {
+            c.acc = c.acc0;
+        }
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -1052,6 +1075,9 @@ impl System {
         }
         if let Some(b) = self.boost.as_mut() {
             b.acc0 = b.acc;
+        }
+        if let Some(c) = self.ic.as_mut() {
+            c.acc0 = c.acc;
         }
         let mut dt = dt_max;
         // センサの応答（E-AF02）も時定数 τ_s の減衰（S-18 の手順 4 の 2）
@@ -1240,6 +1266,20 @@ impl System {
                 if let Err(error) = self.pipes[i].stage(s, dt) {
                     return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
                 }
+                // インタークーラの入口と出口の面の積算（E-IC01．S-23 の手順 3）：面の質量流量（管の向きが正）と，端のセルの温度
+                if let Some(c) = self.ic.as_mut().filter(|c| c.p.pipe == i) {
+                    let p = &self.pipes[i];
+                    for (side, o) in [(true, 0), (false, 3)] {
+                        let (f, area) = p.end_flux_value(side);
+                        let m = f.m * area;
+                        let t = p.temperature(if side { 0 } else { p.n() - 1 });
+                        c.acc[o] += wgt * dt * m * t;
+                        c.acc[o + 1] += wgt * dt * m;
+                        c.acc[o + 2] += wgt * dt * m.abs();
+                    }
+                    c.acc[6] += wgt * dt * (self.vols[c.p.tank_in].st.p - self.vols[c.p.tank_out].st.p);
+                    c.acc[7] += wgt * dt;
+                }
                 // 排気の温度の平均の積算（E-N01．S-16 の手順 1，2）：測る端の面の質量流量（管の向きが正）と，端のセルの温度
                 if let Some(x) = self.ex_limit.filter(|x| x.pipe == i) {
                     let p = &self.pipes[i];
@@ -1383,6 +1423,14 @@ impl System {
             rt.st.ip = rt.ip;
             rt.st.phi_s = rt.probe.cfg.phi_from_current(rt.ip);
         }
+        // インタークーラの前後のタンクの圧力の脈動（S-23 の手順 4．ステップの終わりの値）
+        if let Some(c) = self.ic.as_mut() {
+            for (k, v) in [c.p.tank_in, c.p.tank_out].into_iter().enumerate() {
+                let p = self.vols[v].st.p;
+                c.pmin[k] = c.pmin[k].min(p);
+                c.pmax[k] = c.pmax[k].max(p);
+            }
+        }
         self.cycle_records(theta_start, self.rot[0], dt);
         // 系のサイクルの区切り（θ0 + 4πk）
         if let Some(en) = self.engine {
@@ -1433,6 +1481,19 @@ impl System {
                     }
                     bc.series.push_back(crate::turbo::BoostRecord { p_boost, a_wg: a, omega });
                     bc.acc = [0.0; 2];
+                }
+                // インタークーラの記録（E-IC01．S-23 の手順 3，4）
+                if let Some(c) = self.ic.as_mut() {
+                    let t_in = exhaust_mean(c.acc[0], c.acc[1], c.acc[2]);
+                    let t_out = exhaust_mean(c.acc[3], c.acc[4], c.acc[5]);
+                    let rec = crate::turbo::IcRecord { eps: crate::turbo::ic_efficiency(t_in, t_out, c.p.tw), t_in, t_out, dp_in: c.pmax[0] - c.pmin[0], dp_out: c.pmax[1] - c.pmin[1], dp_core: c.acc[6] / c.acc[7] }; // E-IC01
+                    if c.series.len() == crate::cylinder::N_REC {
+                        c.series.pop_front();
+                    }
+                    c.series.push_back(rec);
+                    c.acc = [0.0; 8];
+                    c.pmin = [f64::INFINITY; 2];
+                    c.pmax = [f64::NEG_INFINITY; 2];
                 }
                 // 燃料の制御の更新（E-N05〜E-N08．S-19 の手順 3〜6）
                 if let Some(f) = self.fuel.as_mut() {
@@ -1596,6 +1657,14 @@ impl System {
     /// 過給圧の制御の記録（古い順）．制御が無ければ空．
     pub fn boost_series(&self) -> impl Iterator<Item = &crate::turbo::BoostRecord> {
         self.boost.iter().flat_map(|b| b.series.iter())
+    }
+    /// インタークーラの記録（古い順）．無ければ空．
+    pub fn ic_series(&self) -> impl Iterator<Item = &crate::turbo::IcRecord> {
+        self.ic.iter().flat_map(|c| c.series.iter())
+    }
+    /// インタークーラの積算の今の値（入口の面の ∫ṁT，∫ṁ，∫|ṁ|，出口の面の同じ 3 つ，∫Δp dt，∫dt．E-IC01 の定義どおりの検査）．
+    pub fn ic_acc(&self) -> Option<[f64; 8]> {
+        self.ic.as_ref().map(|c| c.acc)
     }
     /// 過給圧の制御の設定（無ければ None）．
     pub fn boost_control(&self) -> Option<crate::turbo::BoostControl> {
