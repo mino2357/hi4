@@ -82,6 +82,60 @@ pub struct Inline4 {
     pub sensor: Option<(f64, crate::sensor::AfSensor)>,
     /// 燃料の制御（S-19）．センサは `sensor` の 0 番
     pub fuel: Option<crate::fuel::FuelControl>,
+    /// 過給（S-22）．`None` なら過給の経路を置かない
+    pub turbo: Option<TurboSetup>,
+}
+
+/// 4 気筒の系の過給の設定（S-22 の手順 3，4，6．既定は推定）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurboSetup {
+    pub comp: crate::turbo::CompressorConfig,
+    pub turb: crate::turbo::TurbineConfig,
+    /// 軸の慣性モーメント [kg·m²] と機械効率
+    pub i_tc: f64,
+    pub eta_m: f64,
+    /// ウェイストゲートの面積の最大 [m²]，過給圧の目標 [Pa]，ゲイン，制御の入／切
+    pub a_wg_max: f64,
+    pub p_target: f64,
+    pub k_wg: f64,
+    pub control: bool,
+    /// 簡易計算の機関の側の量（体積効率，タービンの入口の温度 [K]）
+    pub eta_v: f64,
+    pub t03: f64,
+    /// 吸気の入口の管（大気 → コンプレッサの入口の容積）と尾管（タービンの出口の容積 → 大気）
+    pub air_pipe: Duct,
+    pub tail_pipe: Duct,
+    /// 容積 [m³]：コンプレッサの入口と出口，タービンの入口と出口
+    pub v_c1: f64,
+    pub v_c2: f64,
+    pub v_t3: f64,
+    pub v_t4: f64,
+    /// A/F センサをタービンの下流（尾管）に置く（偽なら上流の排気管）
+    pub sensor_downstream: bool,
+}
+
+impl Default for TurboSetup {
+    fn default() -> Self {
+        TurboSetup {
+            comp: Default::default(),
+            turb: Default::default(),
+            i_tc: crate::turbo::Shaft::I_TC,
+            eta_m: crate::turbo::Shaft::ETA_M,
+            a_wg_max: crate::turbo::BoostControl::A_MAX,
+            p_target: crate::turbo::BoostControl::P_TARGET,
+            k_wg: crate::turbo::BoostControl::K_WG,
+            control: true,
+            eta_v: 0.95,
+            t03: 1100.0,
+            air_pipe: Duct { length: 0.3, diameter: 0.05 },
+            tail_pipe: Duct { length: 1.0, diameter: 0.05 },
+            v_c1: 0.5e-3,
+            v_c2: 1.0e-3,
+            v_t3: 0.5e-3,
+            v_t4: 0.5e-3,
+            sensor_downstream: false,
+        }
+    }
 }
 
 impl Inline4 {
@@ -112,7 +166,19 @@ impl Inline4 {
             egr: None,
             sensor: None,
             fuel: None,
+            turbo: None,
         }
+    }
+
+    /// 過給の簡易計算（E-M01〜E-M03．S-22 の手順 4 の 1）．過給が無ければ `None`．
+    pub fn simple_match(&self) -> Option<crate::turbo::SimpleResult> {
+        let t = self.turbo?;
+        let g = self.cylinder.geom;
+        let v_d = 4.0 * (g.volume(PI) - g.vc());
+        let phi = self.cylinder.injection.and_then(|i| i.phi_target).unwrap_or(1.0);
+        let af_st = self.real.as_ref().map_or(14.7, |r| r.af_st());
+        let inp = crate::turbo::SimpleInput { comp: t.comp, turb: t.turb, eta_m: t.eta_m, a_wg_max: t.a_wg_max, p01: self.p_atm, t01: self.t_atm, p4: self.p_atm, t03: t.t03, p_target: t.p_target, eta_v: t.eta_v, v_d, rpm: self.rpm, phi, af_st, gas: Gas::air() };
+        Some(inp.solve())
     }
 
     /// 管の長さを `f` 倍にした形（K-94 の速い試験）．
@@ -149,6 +215,9 @@ impl Inline4 {
     /// 系を組む．管の番号：0 吸気管，1〜4 ランナ（気筒 1〜4），5〜8 排気の枝管，9 排気管．容積 0 はサージタンク，合流部 0 は排気の合流部．
     /// EGR の経路があれば，9 は合流部から取り出しの容積（容積 1）まで，10 は取り出しの容積から大気，11 は EGR の管（取り出しの容積からサージタンク）．
     pub fn build(&self) -> Result<System, SystemError> {
+        if self.turbo.is_some() {
+            return self.build_turbo();
+        }
         let off = firing_offsets(self.order).ok_or(SystemError::Config("点火の順序は 1〜4 の並べ替え"))?;
         let (p, t) = (self.p_atm, self.t_atm);
         let mk = |duct: &Duct, y: &[f64; NY]| -> (PipeConfig, Vec<Prim>) {
@@ -244,6 +313,108 @@ impl Inline4 {
             egr_probe: self.egr.map(|_| crate::system::EgrProbe { pipe: Self::PIPE_EGR, left: false }),
             sensors,
             fuel: self.fuel.clone(),
+            ..Default::default()
+        })
+    }
+}
+
+impl Inline4 {
+    /// 過給の系の管の番号：0 吸気管（コンプレッサの出口の容積 → サージタンク），1〜4 ランナ，5〜8 排気の枝管，9 排気管（合流部 → タービンの入口の容積），
+    /// 10 尾管（タービンの出口の容積 → 大気），11 吸気の入口の管（大気 → コンプレッサの入口の容積）．容積：0 サージタンク，1 コンプレッサの入口，2 コンプレッサの出口，
+    /// 3 タービンの入口，4 タービンの出口．弁 0 はウェイストゲート（S-22 の手順 3）．
+    pub const PIPE_AIR: usize = 11;
+    pub const PIPE_TAIL_TURBO: usize = 10;
+
+    fn build_turbo(&self) -> Result<System, SystemError> {
+        let tc = self.turbo.expect("過給の設定");
+        if self.egr.is_some() {
+            return Err(SystemError::Config("過給と外部 EGR はこの段階では組み合わせない（S-22）"));
+        }
+        let pos = |x: f64| x > 0.0 && x.is_finite();
+        if !(pos(tc.v_c1) && pos(tc.v_c2) && pos(tc.v_t3) && pos(tc.v_t4) && pos(tc.eta_v) && pos(tc.t03)) {
+            return Err(SystemError::Config("過給：容積，体積効率，タービンの入口の温度は正で有限"));
+        }
+        let sm = self.simple_match().expect("過給の設定");
+        let off = firing_offsets(self.order).ok_or(SystemError::Config("点火の順序は 1〜4 の並べ替え"))?;
+        let (p, t) = (self.p_atm, self.t_atm);
+        let mk = |duct: &Duct, y: &[f64; NY]| -> (PipeConfig, Vec<Prim>) {
+            let n = ((duct.length / self.dx).round() as usize).max(3);
+            let mut c = PipeConfig::uniform(Gas::air(), n, duct.length, duct.diameter);
+            c.real = self.real.clone();
+            c.reactions = self.reactions && self.real.is_some();
+            let rho = self.density(p, t, y);
+            (c, vec![Prim { rho, u: 0.0, p, y: *y }; n])
+        };
+        let mut pipes = vec![mk(&self.intake_pipe, &self.y_intake)];
+        for r in &self.runners {
+            pipes.push(mk(r, &self.y_intake));
+        }
+        for b in &self.exhaust_branches {
+            pipes.push(mk(b, &Y_AIR));
+        }
+        pipes.push(mk(&self.exhaust_pipe, &Y_AIR));
+        pipes.push(mk(&tc.tail_pipe, &Y_AIR));
+        pipes.push(mk(&tc.air_pipe, &self.y_intake));
+        let v = |name: &str, vol: f64, y: [f64; NY]| (VolumeConfig { name: name.into(), volume: vol, wall: None }, VolumeInit { p, t, y });
+        let volumes = vec![v("サージタンク", self.surge_volume, self.y_intake), v("コンプレッサの入口", tc.v_c1, self.y_intake), v("コンプレッサの出口", tc.v_c2, self.y_intake), v("タービンの入口", tc.v_t3, Y_AIR), v("タービンの出口", tc.v_t4, Y_AIR)];
+        let atm = |y: [f64; NY]| if self.closed_ends { EndConfig::closed() } else { EndConfig { psi: 1.0, p0: p, t0: t, y0: y } };
+        let surge = Link::Volume { index: 0, psi: 1.0 };
+        let mut links = vec![[Link::Volume { index: 2, psi: self.intake_psi }, surge]];
+        for k in 0..4 {
+            links.push([surge, Link::Cylinder { index: k, intake: true }]);
+        }
+        for k in 0..4 {
+            links.push([Link::Cylinder { index: k, intake: false }, Link::Junction { index: 0, phi: 0.0 }]);
+        }
+        links.push([Link::Junction { index: 0, phi: PI }, Link::Volume { index: 3, psi: 1.0 }]);
+        links.push([Link::Volume { index: 4, psi: 1.0 }, Link::Fixed(atm(Y_AIR))]);
+        links.push([Link::Fixed(atm(self.y_intake)), Link::Volume { index: 1, psi: 1.0 }]);
+        let geom = self.cylinder.geom;
+        let cylinders = (0..4)
+            .map(|k| {
+                let mut c = self.cylinder.clone();
+                c.name = format!("気筒 {}", k + 1);
+                c.offset = off[k];
+                let th_n = self.theta0 - off[k];
+                let r = geom.volume(PI) / geom.volume(th_n);
+                let r = if r > 1.0 { r } else { 1.0 };
+                (c, CylinderInit { p: p * r.powf(1.35), t: t * r.powf(0.35), y: self.y_intake, burned: None })
+            })
+            .collect();
+        let mut sensors = vec![];
+        if let Some((dist, cfg)) = self.sensor {
+            let pipe = if tc.sensor_downstream { Self::PIPE_TAIL_TURBO } else { 9 };
+            let (c, init) = &pipes[pipe];
+            let dx = c.dx[0];
+            if !(dist >= 0.0 && dist < dx * init.len() as f64) {
+                return Err(SystemError::Config("A/F センサの位置は排気管か尾管の中"));
+            }
+            sensors.push(crate::sensor::SensorProbe { pipe, cell: ((dist / dx) as usize).min(init.len() - 1), cfg });
+        }
+        let mut en = Engine::new(self.rpm);
+        en.theta0 = self.theta0;
+        en.dtheta_max = self.dtheta_max;
+        en.dynamics = self.dynamics;
+        let w0 = sm.omega;
+        System::build(SystemParts {
+            pipes,
+            volumes,
+            junctions: vec![JunctionConfig::new("排気の合流部")],
+            cylinders,
+            links,
+            engine: Some(en),
+            real: self.real.clone(),
+            reactions: self.reactions,
+            eta_ref: Some(EtaRef { rho_atm: self.density(p, t, &Y_AIR), surge: Some(0) }),
+            // 排気の温度はタービンの入口（管 9 の容積の側の端）で測る（S-22 の手順 3 の 3）
+            exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: false, ..x }),
+            sensors,
+            fuel: self.fuel.clone(),
+            compressors: vec![crate::turbo::Compressor { inlet: 1, outlet: 2, cfg: tc.comp, omega: w0, mdot0: 0.0 }],
+            turbines: vec![crate::turbo::Turbine { inlet: 3, outlet: 4, cfg: tc.turb, omega: w0 }],
+            valves: vec![crate::turbo::VolumeValve { a: 3, b: 4, area: sm.a_wg }],
+            shafts: vec![crate::turbo::Shaft { compressor: 0, turbine: 0, i_tc: tc.i_tc, eta_m: tc.eta_m, omega0: w0 }],
+            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control }),
             ..Default::default()
         })
     }

@@ -147,6 +147,10 @@ pub struct SystemParts {
     pub valves: Vec<crate::turbo::VolumeValve>,
     /// タービン（S-21）
     pub turbines: Vec<crate::turbo::Turbine>,
+    /// 過給機の軸（S-22）．置かなければコンプレッサとタービンは設定の角速度で回る
+    pub shafts: Vec<crate::turbo::Shaft>,
+    /// 過給圧の制御（S-22．機関が要る）
+    pub boost: Option<crate::turbo::BoostControl>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -336,6 +340,30 @@ pub struct System {
     turbs: Vec<TurbRt>,
     turb_work: f64,
     turb_work0: f64,
+    /// 過給機の軸（S-22）と，軸が受け取った仕事の積算 $\int(\eta_m P_t - P_c)\,dt$ [J]（保存の検査）とステップの初めの値
+    shafts: Vec<ShaftRt>,
+    shaft_work: f64,
+    shaft_work0: f64,
+    /// 過給圧の制御（S-22）
+    boost: Option<BoostRt>,
+}
+
+/// 過給機の軸の状態（S-22）：角速度（状態量）とステップの初めの値，右辺，負になって 0 にした回数とステップの初めの値．
+struct ShaftRt {
+    s: crate::turbo::Shaft,
+    omega: f64,
+    w0: f64,
+    k: f64,
+    clamps: usize,
+    clamps0: usize,
+}
+
+/// 過給圧の制御の状態（S-22）：$\int p_{st}\,dt$，$\int dt$（段の重みで積む）とステップの初めの値，サイクルの記録．
+struct BoostRt {
+    c: crate::turbo::BoostControl,
+    acc: [f64; 2],
+    acc0: [f64; 2],
+    series: std::collections::VecDeque<crate::turbo::BoostRecord>,
 }
 
 /// タービンの状態（S-21．状態量は持たない）：瞬時の値と入口の平衡の手がかり．
@@ -388,7 +416,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
@@ -404,6 +432,18 @@ impl System {
         for t in &turbines {
             if !(t.inlet != t.outlet && t.inlet < volumes.len() && t.outlet < volumes.len() && t.cfg.valid() && t.omega >= 0.0 && t.omega.is_finite()) {
                 return Err(SystemError::Config("タービン：違う 2 つの容積をつなぎ，径と絞りの面積と最適の速度比は正で有限，効率の最大は 0 より大きく 1 以下，角速度は 0 以上の有限"));
+            }
+        }
+        for (i, s) in shafts.iter().enumerate() {
+            let dup = shafts[..i].iter().any(|o| o.compressor == s.compressor || o.turbine == s.turbine);
+            if !(s.valid() && s.compressor < compressors.len() && s.turbine < turbines.len() && !dup) {
+                return Err(SystemError::Config("過給機の軸：あるコンプレッサとタービンを 1 本ずつ，慣性モーメントは正で有限，機械効率は 0 より大きく 1 以下，角速度は 0 以上の有限"));
+            }
+        }
+        if let Some(b) = boost {
+            let pos = |x: f64| x > 0.0 && x.is_finite();
+            if !(b.volume < volumes.len() && b.valve < valves.len() && pos(b.p_target) && pos(b.a_max) && b.k_wg >= 0.0 && b.k_wg.is_finite() && engine.is_some()) {
+                return Err(SystemError::Config("過給圧の制御：サージタンクの容積と弁の番号，目標と面積の最大は正で有限，ゲインは 0 以上の有限，機関が要る"));
             }
         }
         for v in &valves {
@@ -599,7 +639,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default() }).collect(), turb_work: 0.0, turb_work0: 0.0 };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default() }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }) };
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
         s.fuel = fuel.map(|f| crate::fuel::FuelRt::new(f, n_cyl));
@@ -945,6 +985,14 @@ impl System {
         }
         self.comp_work = self.comp_work0;
         self.turb_work = self.turb_work0;
+        self.shaft_work = self.shaft_work0;
+        for s in self.shafts.iter_mut() {
+            s.omega = s.w0;
+            s.clamps = s.clamps0;
+        }
+        if let Some(b) = self.boost.as_mut() {
+            b.acc = b.acc0;
+        }
         let _ = self.volume_states();
         self.stopped = Some(e.clone());
         e
@@ -997,6 +1045,14 @@ impl System {
         }
         self.comp_work0 = self.comp_work;
         self.turb_work0 = self.turb_work;
+        self.shaft_work0 = self.shaft_work;
+        for s in self.shafts.iter_mut() {
+            s.w0 = s.omega;
+            s.clamps0 = s.clamps;
+        }
+        if let Some(b) = self.boost.as_mut() {
+            b.acc0 = b.acc;
+        }
         let mut dt = dt_max;
         // センサの応答（E-AF02）も時定数 τ_s の減衰（S-18 の手順 4 の 2）
         for rt in &self.sens {
@@ -1260,6 +1316,14 @@ impl System {
             for c in self.comps.iter_mut() {
                 c.mdot = a * c.m0 + b * (c.mdot + dt * c.k);
             }
+            // 過給機の軸も同じ係数で（E-S01）．負になったら 0（逆に回らない拘束．回数を記録する．S-22 の手順 1 の 4）
+            for sh in self.shafts.iter_mut() {
+                sh.omega = a * sh.w0 + b * (sh.omega + dt * sh.k);
+                if sh.omega < 0.0 {
+                    sh.omega = 0.0;
+                    sh.clamps += 1;
+                }
+            }
         }
         if let Err(i) = self.volume_states() {
             let name = self.vols[i].cfg.name.clone();
@@ -1355,6 +1419,21 @@ impl System {
                     rt.acc = [0.0; 3];
                     rt.none = false;
                 }
+                // 過給圧の制御（E-B01，E-B02．S-22 の手順 2）
+                if let Some(bc) = self.boost.as_mut() {
+                    let p_boost = bc.acc[0] / bc.acc[1]; // E-B01
+                    let mut a = self.valves[bc.c.valve].area;
+                    if bc.c.on {
+                        a = crate::turbo::wastegate_update(a, &bc.c, p_boost); // E-B02
+                        self.valves[bc.c.valve].area = a;
+                    }
+                    let omega = self.shafts.first().map_or(f64::NAN, |s| s.omega);
+                    if bc.series.len() == crate::cylinder::N_REC {
+                        bc.series.pop_front();
+                    }
+                    bc.series.push_back(crate::turbo::BoostRecord { p_boost, a_wg: a, omega });
+                    bc.acc = [0.0; 2];
+                }
                 // 燃料の制御の更新（E-N05〜E-N08．S-19 の手順 3〜6）
                 if let Some(f) = self.fuel.as_mut() {
                     let phi_s = if f.cfg.uses_sensor() { self.sens[f.cfg.sensor].series.back().and_then(|r| r.phi_mean) } else { None };
@@ -1379,6 +1458,11 @@ impl System {
     /// `add` なら，流れを容積の右辺に足し，動力と逆流の時間を段の重みで積む．求まらないコンプレッサの番号を返す．
     fn turbo(&mut self, add: bool, wgt: f64, dt: f64) -> Result<(), TurboFail> {
         use crate::turbo::{flow_coeff, head_coeff, pressure_ratio, tip_speed, valve_flow};
+        // 軸の角速度（その段の値）をコンプレッサとタービンに渡す（S-22 の手順 1 の 3）
+        for s in &self.shafts {
+            self.comps[s.s.compressor].c.omega = s.omega;
+            self.turbs[s.s.turbine].t.omega = s.omega;
+        }
         for i in 0..self.comps.len() {
             let rt = &mut self.comps[i];
             let (ci, co) = (rt.c.inlet, rt.c.outlet);
@@ -1400,7 +1484,8 @@ impl System {
             rt.k = (si.p * pi - so.p) * cfg.a_c / cfg.l_c; // E-C05
             let power = m.abs() * cfg.sigma * u * u; // E-C08
             let th = (si.t / cfg.t_ref).sqrt();
-            rt.st = crate::turbo::CompressorState { mdot: m, phi, psi, pi, eta: psi / (2.0 * cfg.sigma), power, mdot_corr: m * th / (si.p / cfg.p_ref), n_corr: rt.c.omega / th, u }; // E-C01，E-C02，E-C04
+            let torque = crate::turbo::compressor_torque(&cfg, m, rt.c.omega);
+            rt.st = crate::turbo::CompressorState { mdot: m, phi, psi, pi, eta: psi / (2.0 * cfg.sigma), power, mdot_corr: m * th / (si.p / cfg.p_ref), n_corr: rt.c.omega / th, u, torque }; // E-C01，E-C02，E-C04
             if add {
                 // 風上の容積から |ṁ| h_up を引き，風下の容積へ |ṁ|(h_up + σU²) を足す（E-C07）．差は動力 P_c（E-C08）．ṁ → 0 で両方とも 0 へ連続
                 let (up, dn, st_up) = if m >= 0.0 { (ci, co, si) } else { (co, ci, so) };
@@ -1444,7 +1529,8 @@ impl System {
             if !(m.is_finite() && power.is_finite()) {
                 return Err(TurboFail::Turbine(i));
             }
-            rt.st = crate::turbo::TurbineState { mdot: m, p_m: pm, pi_t: si.p / so.p, n_corr: rt.t.omega / (si.t / cfg.t_ref).sqrt(), u, dh_s: dh, nu, eta, power }; // E-T01，E-T02
+            let torque = crate::turbo::turbine_torque(&cfg, rt.t.omega, m, dh);
+            rt.st = crate::turbo::TurbineState { mdot: m, p_m: pm, pi_t: si.p / so.p, n_corr: rt.t.omega / (si.t / cfg.t_ref).sqrt(), u, dh_s: dh, nu, eta, power, torque }; // E-T01，E-T02
             if add {
                 let (e_in, e_out) = turbine_energy(m, si.h, so.h, power); // E-T09
                 let y_up = if m >= 0.0 { si.y } else { so.y };
@@ -1458,6 +1544,21 @@ impl System {
                     self.vols[ko].k[2 + j] += m * y_up[j];
                 }
                 self.turb_work += wgt * dt * power;
+            }
+        }
+        // 軸の右辺（E-S01．S-22 の手順 1 の 3，4）
+        for s in self.shafts.iter_mut() {
+            let (tc, tt) = (self.comps[s.s.compressor].st, self.turbs[s.s.turbine].st);
+            s.k = crate::turbo::shaft_rate(&s.s, s.omega, tt.torque, tc.torque); // E-S01
+            if add {
+                self.shaft_work += wgt * dt * s.s.i_tc * s.k * s.omega;
+            }
+        }
+        // 過給圧の積算（E-B01）
+        if add {
+            if let Some(b) = self.boost.as_mut() {
+                b.acc[0] += wgt * dt * self.vols[b.c.volume].st.p;
+                b.acc[1] += wgt * dt;
             }
         }
         if add {
@@ -1482,6 +1583,27 @@ impl System {
             }
         }
         Ok(())
+    }
+    /// 過給機の軸の角速度 [rad/s]，運動エネルギー $\tfrac12 I_{tc}\omega_{tc}^2$ [J]，負になって 0 にした回数（S-22）．
+    pub fn shaft_state(&self, i: usize) -> (f64, f64, usize) {
+        let s = &self.shafts[i];
+        (s.omega, 0.5 * s.s.i_tc * s.omega * s.omega, s.clamps)
+    }
+    /// 軸が受け取った仕事の積算 $\int I_{tc}\,\dot\omega_{tc}\,\omega_{tc}\,dt = \int(\eta_m P_t - P_c)\,dt$ [J]（全部の軸の和．保存の検査）．
+    pub fn shaft_work(&self) -> f64 {
+        self.shaft_work
+    }
+    /// 過給圧の制御の記録（古い順）．制御が無ければ空．
+    pub fn boost_series(&self) -> impl Iterator<Item = &crate::turbo::BoostRecord> {
+        self.boost.iter().flat_map(|b| b.series.iter())
+    }
+    /// 過給圧の制御の設定（無ければ None）．
+    pub fn boost_control(&self) -> Option<crate::turbo::BoostControl> {
+        self.boost.as_ref().map(|b| b.c)
+    }
+    /// 容積の間の弁の今の面積．
+    pub fn valve_area(&self, i: usize) -> f64 {
+        self.valves[i].area
     }
     /// タービンの瞬時の値（S-21 の範囲の 4）．
     pub fn turbine_state(&self, i: usize) -> crate::turbo::TurbineState {

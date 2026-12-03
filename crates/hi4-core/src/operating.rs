@@ -182,3 +182,44 @@ impl Sweep {
         Ok(())
     }
 }
+
+/// 過給の定常点（S-22 の手順 4 の 2〜4．K-12，K-13）：周期定常に達したサイクル（達しなければ None），R-14 の分類（過給圧の系列から），回したサイクルの数，最後の記録．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoostPoint {
+    pub steady: Option<usize>,
+    pub class: Option<crate::cylinder::CycleClass>,
+    pub cycles: usize,
+    pub last: Option<crate::turbo::BoostRecord>,
+}
+
+/// 過給の系を周期定常まで進める（S-22 の手順 4 の 2，3）．1 サイクルずつ進め，軸の角速度とウェイストゲートの面積が K-12 の判定を満たし，
+/// 気筒があれば R-18 の判定（`steady_start`）も満たしたサイクルで止める．上限 `cap` までに達しなければ，分類を付けて返す（定常点として扱わない．K-13）．
+pub fn run_boost(s: &mut System, cap: usize, eps: f64) -> Result<BoostPoint, SystemError> {
+    let bc = s.boost_control().ok_or(SystemError::Config("過給圧の制御が無い"))?;
+    let omega_e = s.omega();
+    let mut steady = None;
+    let mut cycles = 0;
+    while cycles < cap {
+        s.step(crate::engine::CYCLE / omega_e)?;
+        cycles += 1;
+        let rec: Vec<_> = s.boost_series().copied().collect();
+        let w: Vec<f64> = rec.iter().map(|r| r.omega).collect();
+        let a: Vec<f64> = rec.iter().map(|r| r.a_wg).collect();
+        // 直近 10 サイクルの記録で判定する（K-12）
+        let n = w.len();
+        let m = crate::turbo::STEADY_WINDOW;
+        let turbo_ok = n >= m && crate::turbo::turbo_steady(&w[n - m..], &a[n - m..], bc.a_max, eps).is_some();
+        let cyl_ok = s.n_cylinders() == 0 || {
+            let x: Vec<Vec<[f64; 2]>> = (0..s.n_cylinders()).map(|k| s.cylinder(k).cycle_series().map(|r| [r.imep, r.eta_v_atm]).collect()).collect();
+            let m = x.iter().map(|v| v.len()).min().unwrap_or(0);
+            m >= 2 && crate::system::steady_start(&x.iter().map(|v| v[v.len() - 2..].to_vec()).collect::<Vec<_>>(), eps).is_some()
+        };
+        if turbo_ok && cyl_ok {
+            steady = Some(cycles);
+            break;
+        }
+    }
+    let p: Vec<f64> = s.boost_series().map(|r| r.p_boost).collect();
+    let class = if steady.is_some() { Some(crate::cylinder::CycleClass::Steady) } else { crate::cylinder::classify(&p[p.len().saturating_sub(8)..], eps) };
+    Ok(BoostPoint { steady, class, cycles, last: s.boost_series().last().copied() })
+}

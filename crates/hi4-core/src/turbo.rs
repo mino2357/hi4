@@ -85,6 +85,8 @@ pub struct CompressorState {
     pub n_corr: f64,
     /// 周速 $U_c$ [m/s]
     pub u: f64,
+    /// トルク $\tau_c$ [N·m]（S-22 の手順 1 の 1）
+    pub torque: f64,
 }
 
 /// 圧力比（E-C03，E-C06）．比熱が一定の気体は閉じた形．6 成分の気体は入口の組成を凍結し，$h(T_{02s}) = h_{01} + \Psi_c U_c^2/2$ を
@@ -264,6 +266,8 @@ pub struct TurbineState {
     pub nu: f64,
     pub eta: f64,
     pub power: f64,
+    /// トルク $\tau_t$ [N·m]（S-22 の手順 1 の 2）
+    pub torque: f64,
 }
 
 /// Illinois 法（S-02 と同じ．回数の上限 200）：`f(lo) ≥ 0 ≥ f(hi)` の区間の根．
@@ -403,5 +407,237 @@ pub fn turbine_energy(mdot: f64, h03: f64, h4: f64, power: f64) -> (f64, f64) {
         (-mdot * h03, mdot * h03 - power) // E-T09
     } else {
         (-mdot * h4, mdot * h4) // E-T09（逆向き：等エンタルピー．P_t = 0）
+    }
+}
+
+// ───────────────────────── 過給機の軸，過給圧の制御，簡易計算（段階 5c．仕様 S-22．E-S01，E-B01，E-B02，E-M01〜E-M03） ─────────────────────────
+
+/// コンプレッサのトルク $\tau_c = P_c/\omega_{tc} = \lvert\dot m_c\rvert\sigma_c (D_c/2)^2\omega_{tc}$（E-C08，E-C09 を $\omega_{tc}$ で割った形．S-22 の手順 1 の 1）．
+pub fn compressor_torque(c: &CompressorConfig, mdot: f64, omega: f64) -> f64 {
+    let r = 0.5 * c.d_c;
+    mdot.abs() * c.sigma * r * r * omega // E-S01（τ_c）
+}
+
+/// タービンのトルク $\tau_t = P_t/\omega_{tc} = \eta_{t,max}\max(2/\nu_{opt} - \nu/\nu_{opt}^2, 0)\,\tfrac14 D_t C_s\,\dot m_t$（E-T06 の $\eta_t/\nu$ を開き，
+/// $\Delta h_s/C_s = C_s/2$ で約分した形．$\omega_{tc}$ でも $C_s$ でも割らない．S-22 の手順 1 の 2．利用者の指摘）．落差が 0 以下か逆流なら 0．
+pub fn turbine_torque(c: &TurbineConfig, omega: f64, mdot: f64, dh_s: f64) -> f64 {
+    if dh_s <= 0.0 || dh_s.is_nan() || mdot <= 0.0 {
+        return 0.0;
+    }
+    let cs = (2.0 * dh_s).sqrt(); // E-T04
+    let nu = 0.5 * c.d_t * omega / cs; // E-T05，E-T06（cs > 0）
+    let g = (2.0 / c.nu_opt - nu / (c.nu_opt * c.nu_opt)).max(0.0);
+    c.eta_max * g * 0.25 * c.d_t * cs * mdot // E-S01（τ_t）
+}
+
+/// 過給機の軸（S-22 の手順 1）：共にするコンプレッサとタービンの番号，慣性モーメント $I_{tc}$ [kg·m²]（既定 $3.0\times10^{-5}$），機械効率 $\eta_m$（既定 0.95），角速度の初めの値 [rad/s]．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shaft {
+    pub compressor: usize,
+    pub turbine: usize,
+    pub i_tc: f64,
+    pub eta_m: f64,
+    pub omega0: f64,
+}
+
+impl Shaft {
+    pub const I_TC: f64 = 3.0e-5;
+    pub const ETA_M: f64 = 0.95;
+    pub fn valid(&self) -> bool {
+        self.i_tc > 0.0 && self.i_tc.is_finite() && self.eta_m > 0.0 && self.eta_m <= 1.0 && self.omega0 >= 0.0 && self.omega0.is_finite()
+    }
+}
+
+/// E-S01：軸の角速度の右辺 $d\omega_{tc}/dt = (\eta_m\tau_t - \tau_c)/I_{tc}$．$\omega_{tc} \le 0$ で負なら 0（逆に回らない）．
+pub fn shaft_rate(s: &Shaft, omega: f64, tau_t: f64, tau_c: f64) -> f64 {
+    let k = (s.eta_m * tau_t - tau_c) / s.i_tc; // E-S01
+    if omega <= 0.0 && k < 0.0 {
+        0.0
+    } else {
+        k
+    }
+}
+
+/// 過給圧の制御（S-22 の手順 2）：サージタンクの容積の番号，ウェイストゲートの弁の番号，目標 $p_{target}$ [Pa]（既定 150 kPa），面積の最大 $A_{wg,max}$ [m²]（既定 $3.0\times10^{-4}$），
+/// ゲイン $k_{wg}$（既定 0.5），制御の入／切（切れば面積は設定のまま．過給圧だけ記録する）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoostControl {
+    pub volume: usize,
+    pub valve: usize,
+    pub p_target: f64,
+    pub a_max: f64,
+    pub k_wg: f64,
+    pub on: bool,
+}
+
+impl BoostControl {
+    pub const P_TARGET: f64 = 150.0e3;
+    pub const A_MAX: f64 = 3.0e-4;
+    pub const K_WG: f64 = 0.5;
+}
+
+/// E-B02：ウェイストゲートの面積の 1 サイクル分の更新（上下限で切る．切った値を状態にする）．
+pub fn wastegate_update(a: f64, c: &BoostControl, p_boost: f64) -> f64 {
+    (a + c.k_wg * c.a_max * (p_boost - c.p_target) / c.p_target).clamp(0.0, c.a_max) // E-B02
+}
+
+/// 1 サイクルの記録（S-22 の手順 2，4）：過給圧 $\bar p_{boost}$（E-B01），区切りで更新した後のウェイストゲートの面積，区切りの軸の角速度（軸が無ければ NaN）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoostRecord {
+    pub p_boost: f64,
+    pub a_wg: f64,
+    pub omega: f64,
+}
+
+/// K-12 の窓のサイクルの数．
+pub const STEADY_WINDOW: usize = 10;
+
+/// K-12：過給機の周期定常の始まり．直近 10 サイクル（`k − 9..=k`）の $\omega_{tc}$ の振れ幅（最大 − 最小）が $\varepsilon\,\omega_{tc,k}$ 以下，かつ $A_{wg}$ の振れ幅が
+/// $\varepsilon A_{max}$ 以下になる最初の $k$（S-22 の手順 4 の 3．R-18 の判定は呼ぶ側で合わせる）．
+pub fn turbo_steady(omega: &[f64], a: &[f64], a_max: f64, eps: f64) -> Option<usize> {
+    let n = omega.len().min(a.len());
+    let spread = |x: &[f64]| x.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - x.iter().cloned().fold(f64::INFINITY, f64::min);
+    (STEADY_WINDOW - 1..n).find(|&k| {
+        let r = k + 1 - STEADY_WINDOW..=k;
+        spread(&omega[r.clone()]) <= eps * omega[k].abs() && spread(&a[r]) <= eps * a_max
+    })
+}
+
+/// 簡易計算の入力（S-22 の手順 4 の 1．比熱が一定の気体で平均の量を使う）．
+#[derive(Clone, Copy, Debug)]
+pub struct SimpleInput {
+    pub comp: CompressorConfig,
+    pub turb: TurbineConfig,
+    pub eta_m: f64,
+    pub a_wg_max: f64,
+    /// コンプレッサの入口（大気）とタービンの出口の圧力 [Pa]，入口の温度 [K]
+    pub p01: f64,
+    pub t01: f64,
+    pub p4: f64,
+    /// タービンの入口の温度（設定．既定 1100 K）
+    pub t03: f64,
+    pub p_target: f64,
+    /// 体積効率（サージタンクの密度に対する値．既定 0.95），行程容積の合計 [m³]，回転数 [rpm]，当量比，量論の空燃比
+    pub eta_v: f64,
+    pub v_d: f64,
+    pub rpm: f64,
+    pub phi: f64,
+    pub af_st: f64,
+    pub gas: crate::Gas,
+}
+
+/// 簡易計算の解（K-10）．`solved` が偽なら既定の出発点（120 000 rpm，$A_{max}/2$）．`reachable` が偽なら目標に届かない（$A_{wg} = 0$）．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SimpleResult {
+    pub omega: f64,
+    pub a_wg: f64,
+    pub p03: f64,
+    pub p_boost: f64,
+    pub mdot_c: f64,
+    pub mdot_f: f64,
+    pub mdot_t: f64,
+    pub mdot_wg: f64,
+    pub solved: bool,
+    pub reachable: bool,
+}
+
+/// 既定の出発点の回転数 [rpm]（S-22 の手順 4 の 1 の 4）．
+pub const START_RPM: f64 = 120_000.0;
+
+impl SimpleInput {
+    /// 機関が吸う空気の平均の流量（サージタンクの温度はコンプレッサの出口 $T_{01} + \sigma_c U_c^2/c_p$．インタークーラは R-28）．
+    pub fn mdot_air(&self, p_boost: f64, omega: f64) -> f64 {
+        let u = tip_speed(self.comp.d_c, omega);
+        let t2 = self.t01 + self.comp.sigma * u * u / self.gas.cp();
+        self.eta_v * p_boost / (self.gas.r * t2) * self.v_d * self.rpm / 60.0 / 2.0
+    }
+    /// コンプレッサの定常の圧力比（E-C03，E-C06，E-C10，E-C11）．
+    pub fn pi_c(&self, omega: f64, mdot: f64) -> f64 {
+        let u = tip_speed(self.comp.d_c, omega);
+        let phi = flow_coeff(mdot, self.p01 / (self.gas.r * self.t01), self.comp.d_c, u);
+        let head = head_coeff(phi, &self.comp) * 0.5 * u * u;
+        pressure_ratio(head, self.t01, &self.gas, None).unwrap_or(f64::NAN)
+    }
+    /// コンプレッサの動力（E-C08）．
+    pub fn p_c(&self, omega: f64, mdot: f64) -> f64 {
+        let u = tip_speed(self.comp.d_c, omega);
+        mdot.abs() * self.comp.sigma * u * u
+    }
+    fn side(&self, p: f64) -> Side {
+        Side { p, t: self.t03, r: self.gas.r, gamma: self.gas.gamma }
+    }
+    /// タービンの流量と仕事率（E-T03〜E-T08，E-T10．出口は $p_4$，同じ温度）．
+    pub fn turbine(&self, omega: f64, p03: f64) -> (f64, f64) {
+        let Some((m, _)) = turbine_flow(&self.turb, self.side(p03), self.side(self.p4)) else { return (f64::NAN, f64::NAN) };
+        let dh = isentropic_drop(self.t03, p03, self.p4, &self.gas, None).unwrap_or(0.0);
+        let (_, eta) = turbine_efficiency(&self.turb, 0.5 * self.turb.d_t * omega, dh);
+        (m, if m > 0.0 { eta * m * dh } else { 0.0 })
+    }
+    /// ウェイストゲートの面積あたりの流量（E-G01．$p_{03} \ge p_4$）．
+    pub fn wg_per_area(&self, p03: f64) -> f64 {
+        valve_flow(1.0, self.side(p03), self.side(self.p4))
+    }
+    /// 過給圧 `p_b` を作る回転数（コンプレッサの map．低い回転数から上げて最初に圧力比が届く所）．
+    fn omega_for(&self, p_b: f64) -> Option<f64> {
+        let g = |w: f64| self.pi_c(w, self.mdot_air(p_b, w)) - p_b / self.p01;
+        let mut w = 500.0;
+        if g(w).is_nan() || g(w) >= 0.0 {
+            return None;
+        }
+        while w < 3.5e4 {
+            let w2 = w * 1.05;
+            if g(w2) >= 0.0 {
+                return illinois(|x| -g(x), w, w2);
+            }
+            w = w2;
+        }
+        None
+    }
+    /// 圧力 `p03` を，ある単調な関数 `f`（p03 とともに増える）が 0 になる所として，$p_4$ の少し上から探す．
+    fn p03_where(&self, f: impl Fn(f64) -> f64) -> Option<f64> {
+        let mut p = self.p4 * (1.0 + 1e-9);
+        if f(p).is_nan() || f(p) >= 0.0 {
+            return None;
+        }
+        while p < 20.0 * self.p4 {
+            let p2 = p * 1.05;
+            if f(p2) >= 0.0 {
+                return illinois(|x| -f(x), p, p2);
+            }
+            p = p2;
+        }
+        None
+    }
+    /// 簡易計算（E-M01〜E-M03．S-22 の手順 4 の 1）．
+    pub fn solve(&self) -> SimpleResult {
+        let start = SimpleResult { omega: START_RPM * std::f64::consts::PI / 30.0, a_wg: 0.5 * self.a_wg_max, solved: false, ..Default::default() };
+        let at = |p_b: f64| -> Option<(f64, f64, f64)> {
+            let w = self.omega_for(p_b)?;
+            let mc = self.mdot_air(p_b, w);
+            Some((w, mc, mc * self.phi / self.af_st))
+        };
+        // 目標の過給圧で
+        let Some((w, mc, mf)) = at(self.p_target) else { return start };
+        let pc = self.p_c(w, mc);
+        let Some(p03) = self.p03_where(|p| self.eta_m * self.turbine(w, p).1 - pc) else { return start }; // E-M01
+        let (mt, _) = self.turbine(w, p03);
+        let mwg = mc + mf - mt; // E-M02
+        let a = mwg / self.wg_per_area(p03);
+        if a >= 0.0 {
+            // E-M03（目標に届く）
+            return SimpleResult { omega: w, a_wg: a.min(self.a_wg_max), p03, p_boost: self.p_target, mdot_c: mc, mdot_f: mf, mdot_t: mt, mdot_wg: mwg, solved: true, reachable: true };
+        }
+        // 目標に届かない：A_wg = 0 として，過給圧を目標より下で解き直す（E-M03）
+        let resid = |p_b: f64| -> f64 {
+            let Some((w, mc, mf)) = at(p_b) else { return f64::NAN };
+            let Some(p03) = self.p03_where(|p| self.turbine(w, p).0 - (mc + mf)) else { return f64::NAN };
+            self.eta_m * self.turbine(w, p03).1 - self.p_c(w, mc) // E-M01，E-M02（A_wg = 0）
+        };
+        let lo = self.p01 * 1.001;
+        let Some(pb) = illinois(resid, lo, self.p_target) else { return start };
+        let Some((w, mc, mf)) = at(pb) else { return start };
+        let Some(p03) = self.p03_where(|p| self.turbine(w, p).0 - (mc + mf)) else { return start };
+        let (mt, _) = self.turbine(w, p03);
+        SimpleResult { omega: w, a_wg: 0.0, p03, p_boost: pb, mdot_c: mc, mdot_f: mf, mdot_t: mt, mdot_wg: 0.0, solved: true, reachable: false }
     }
 }
