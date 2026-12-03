@@ -53,7 +53,7 @@ impl Mock {
             volumes: vec![vol("大気", atm, P_ATM, 298.15, None), vol("コンプレッサの入口", 5e-4, P_ATM, 298.15, None), vol("サージタンク", 1e-3, P_ATM, 298.15, None), vol("熱した容積", 5e-4, P_ATM, 1100.0, if self.closed { None } else { wall }), vol("タービンの出口", 5e-4, P_ATM, 800.0, None)],
             valves: vec![VolumeValve { a: 0, b: 1, area: 3e-3 }, VolumeValve { a: 2, b: 3, area: self.a_eng }, VolumeValve { a: 3, b: 4, area: self.a_wg }, VolumeValve { a: 4, b: 0, area: 3e-3 }],
             compressors: vec![Compressor { inlet: 1, outlet: 2, cfg: CompressorConfig::default(), omega: self.omega0, mdot0: 0.0 }],
-            turbines: vec![Turbine { inlet: 3, outlet: 4, cfg: self.turb, omega: self.omega0 }],
+            turbines: vec![Turbine { inlet: 3, inlet2: None, outlet: 4, cfg: self.turb, omega: self.omega0 }],
             shafts: if self.shaft { vec![Shaft { compressor: 0, turbine: 0, i_tc: Shaft::I_TC, eta_m: Shaft::ETA_M, omega0: self.omega0 }] } else { vec![] },
             boost: self.boost,
             engine: Some(en),
@@ -63,7 +63,7 @@ impl Mock {
 }
 
 fn boost(p_target: f64, on: bool) -> Option<BoostControl> {
-    Some(BoostControl { volume: 2, valve: 2, p_target, a_max: BoostControl::A_MAX, k_wg: BoostControl::K_WG, on })
+    Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target, a_max: BoostControl::A_MAX, k_wg: BoostControl::K_WG, on })
 }
 
 /// K-13（E-S01）：軸の起動と停止．ω = 0 から，タービンに流れがある系で回り始める（右辺はゼロ除算をせず有限で正）．ω = 0 のタービンのトルクは E-S01 の極限の値．
@@ -304,9 +304,9 @@ fn k15_turbo_config_errors() {
     assert!(!ok(&|p| p.shafts[0].eta_m = 1.1));
     assert!(!ok(&|p| p.shafts[0].omega0 = -1.0));
     assert!(!ok(&|p| p.shafts.push(p.shafts[0])));
-    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, p_target: 0.0, a_max: 1e-4, k_wg: 0.5, on: true })));
-    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 9, p_target: 1e5, a_max: 1e-4, k_wg: 0.5, on: true })));
-    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, p_target: 1e5, a_max: 1e-4, k_wg: -0.5, on: true })));
+    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target: 0.0, a_max: 1e-4, k_wg: 0.5, on: true })));
+    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 9, valve2: None, p_target: 1e5, a_max: 1e-4, k_wg: 0.5, on: true })));
+    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target: 1e5, a_max: 1e-4, k_wg: -0.5, on: true })));
     assert!(!ok(&|p| {
         p.boost = boost(1e5, true);
         p.engine = None;

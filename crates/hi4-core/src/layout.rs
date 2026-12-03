@@ -114,6 +114,8 @@ pub struct TurboSetup {
     pub sensor_downstream: bool,
     /// インタークーラ（S-23）．`None` なら置かない
     pub intercooler: Option<Intercooler>,
+    /// twin-scroll（S-24）：気筒 1・4 と気筒 2・3 の排気を分ける．偽なら single-scroll
+    pub twin: bool,
 }
 
 /// インタークーラ（S-23 の手順 1，2，5．既定は推定）：中心部の長さ [m]，開口の断面積 [m²]，水力直径 [m]，壁温 [K]，熱伝達と摩擦の倍率，出口のタンクの容積 [m³]．
@@ -172,6 +174,7 @@ impl Default for TurboSetup {
             v_t4: 0.5e-3,
             sensor_downstream: false,
             intercooler: None,
+            twin: false,
         }
     }
 }
@@ -363,6 +366,12 @@ impl Inline4 {
     pub const PIPE_AIR: usize = 11;
     /// インタークーラの中心部の管の番号（S-23．コンプレッサの出口の容積 → インタークーラの出口のタンク（容積 5））．
     pub const PIPE_IC: usize = 12;
+
+    /// twin-scroll のスクロール 2（気筒 2・3）の排気管の番号と，その入口の容積の番号（S-24）．twin-scroll でなければ None．
+    pub fn twin_indices(&self) -> Option<(usize, usize)> {
+        let t = self.turbo?;
+        t.twin.then(|| if t.intercooler.is_some() { (13, 6) } else { (12, 5) })
+    }
     pub const PIPE_TAIL_TURBO: usize = 10;
 
     fn build_turbo(&self) -> Result<System, SystemError> {
@@ -405,10 +414,18 @@ impl Inline4 {
             let rho = self.density(p, t, &self.y_intake);
             pipes.push((c, vec![Prim { rho, u: 0.0, p, y: self.y_intake }; n]));
         }
+        if tc.twin {
+            pipes.push(mk(&self.exhaust_pipe, &Y_AIR)); // スクロール 2 の排気管（S-24 の手順 7 の 1）
+        }
         let v = |name: &str, vol: f64, y: [f64; NY]| (VolumeConfig { name: name.into(), volume: vol, wall: None }, VolumeInit { p, t, y });
-        let mut volumes = vec![v("サージタンク", self.surge_volume, self.y_intake), v("コンプレッサの入口", tc.v_c1, self.y_intake), v("コンプレッサの出口", tc.v_c2, self.y_intake), v("タービンの入口", tc.v_t3, Y_AIR), v("タービンの出口", tc.v_t4, Y_AIR)];
+        let v_t3 = if tc.twin { 0.5 * tc.v_t3 } else { tc.v_t3 };
+        let mut volumes = vec![v("サージタンク", self.surge_volume, self.y_intake), v("コンプレッサの入口", tc.v_c1, self.y_intake), v("コンプレッサの出口", tc.v_c2, self.y_intake), v("タービンの入口", v_t3, Y_AIR), v("タービンの出口", tc.v_t4, Y_AIR)];
         if let Some(ic) = tc.intercooler {
             volumes.push(v("インタークーラの出口", ic.v_out, self.y_intake));
+        }
+        let twin = self.twin_indices();
+        if twin.is_some() {
+            volumes.push(v("タービンのスクロール 2 の入口", v_t3, Y_AIR));
         }
         // 吸気管の上流のつなぎ先：インタークーラがあればその出口のタンク（容積 5），無ければコンプレッサの出口の容積（容積 2）
         let throttle_vol = if tc.intercooler.is_some() { 5 } else { 2 };
@@ -419,13 +436,18 @@ impl Inline4 {
             links.push([surge, Link::Cylinder { index: k, intake: true }]);
         }
         for k in 0..4 {
-            links.push([Link::Cylinder { index: k, intake: false }, Link::Junction { index: 0, phi: 0.0 }]);
+            // twin-scroll：気筒 1・4 は合流部 0，気筒 2・3 は合流部 1（S-24 の手順 7 の 1）
+            let j = if tc.twin && (k == 1 || k == 2) { 1 } else { 0 };
+            links.push([Link::Cylinder { index: k, intake: false }, Link::Junction { index: j, phi: 0.0 }]);
         }
         links.push([Link::Junction { index: 0, phi: PI }, Link::Volume { index: 3, psi: 1.0 }]);
         links.push([Link::Volume { index: 4, psi: 1.0 }, Link::Fixed(atm(Y_AIR))]);
         links.push([Link::Fixed(atm(self.y_intake)), Link::Volume { index: 1, psi: 1.0 }]);
         if tc.intercooler.is_some() {
             links.push([Link::Volume { index: 2, psi: 1.0 }, Link::Volume { index: 5, psi: 1.0 }]);
+        }
+        if let Some((_, vb)) = twin {
+            links.push([Link::Junction { index: 1, phi: PI }, Link::Volume { index: vb, psi: 1.0 }]);
         }
         let geom = self.cylinder.geom;
         let cylinders = (0..4)
@@ -457,22 +479,25 @@ impl Inline4 {
         System::build(SystemParts {
             pipes,
             volumes,
-            junctions: vec![JunctionConfig::new("排気の合流部")],
+            junctions: if tc.twin { vec![JunctionConfig::new("排気の合流部 A（気筒 1・4）"), JunctionConfig::new("排気の合流部 B（気筒 2・3）")] } else { vec![JunctionConfig::new("排気の合流部")] },
             cylinders,
             links,
             engine: Some(en),
             real: self.real.clone(),
             reactions: self.reactions,
             eta_ref: Some(EtaRef { rho_atm: self.density(p, t, &Y_AIR), surge: Some(0) }),
-            // 排気の温度はタービンの入口（管 9 の容積の側の端）で測る（S-22 の手順 3 の 3）
-            exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: false, ..x }),
+            // 排気の温度はタービンの入口（管 9 の容積の側の端）で測る（S-22 の手順 3 の 3）．twin-scroll は 2 本の和（S-24 の手順 7 の 3）
+            exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: false, pipe2: twin.map(|t| t.0), ..x }),
             sensors,
             fuel: self.fuel.clone(),
             compressors: vec![crate::turbo::Compressor { inlet: 1, outlet: 2, cfg: tc.comp, omega: w0, mdot0: 0.0 }],
-            turbines: vec![crate::turbo::Turbine { inlet: 3, outlet: 4, cfg: tc.turb, omega: w0 }],
-            valves: vec![crate::turbo::VolumeValve { a: 3, b: 4, area: sm.a_wg }],
+            turbines: vec![crate::turbo::Turbine { inlet: 3, inlet2: twin.map(|t| t.1), outlet: 4, cfg: tc.turb, omega: w0 }],
+            valves: match twin {
+                None => vec![crate::turbo::VolumeValve { a: 3, b: 4, area: sm.a_wg }],
+                Some((_, vb)) => vec![crate::turbo::VolumeValve { a: 3, b: 4, area: 0.5 * sm.a_wg }, crate::turbo::VolumeValve { a: vb, b: 4, area: 0.5 * sm.a_wg }],
+            },
             shafts: vec![crate::turbo::Shaft { compressor: 0, turbine: 0, i_tc: tc.i_tc, eta_m: tc.eta_m, omega0: w0 }],
-            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control }),
+            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control }),
             intercooler: tc.intercooler.map(|ic| crate::turbo::IcProbe { pipe: Self::PIPE_IC, tank_in: 2, tank_out: 5, tw: ic.tw }),
             ..Default::default()
         })

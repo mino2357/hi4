@@ -160,6 +160,8 @@ pub struct SystemParts {
 pub struct ExhaustLimit {
     pub pipe: usize,
     pub left: bool,
+    /// 2 つ目の面の管（同じ側の端．twin-scroll の 2 本の排気管の和で測る．S-24 の手順 7 の 3）
+    pub pipe2: Option<usize>,
     /// 上限 $T_{lim}$ [K]（既定 1223），当量比の設定の値 $\phi_{set}$ と上限 $\phi_{max}$（既定 1.3），ゲイン $k_T$（既定 1．0 なら測るだけ）
     pub t_lim: f64,
     pub phi_set: f64,
@@ -170,7 +172,7 @@ pub struct ExhaustLimit {
 impl ExhaustLimit {
     /// 既定の値（S-16 の手順 5）．測る所は系を組むときに決める．
     pub fn new(phi_set: f64) -> Self {
-        ExhaustLimit { pipe: 0, left: true, t_lim: 1223.0, phi_set, phi_max: 1.3, k_t: 1.0 }
+        ExhaustLimit { pipe: 0, left: true, pipe2: None, t_lim: 1223.0, phi_set, phi_max: 1.3, k_t: 1.0 }
     }
     /// 測るだけ（$\phi_t$ は $\phi_{set}$ のまま）．
     pub fn probe(phi_set: f64) -> Self {
@@ -386,6 +388,13 @@ struct TurbRt {
     t: crate::turbo::Turbine,
     st: crate::turbo::TurbineState,
     warm: Warm,
+    /// twin-scroll（S-24）：スクロール 2 と出口の平衡の手がかり，共通の空間（E-W05 の前の値）とステップの初めの値，干渉の積算とステップの初めの値，サイクルの記録
+    warm2: [Warm; 2],
+    cs: crate::turbo::CommonSpace,
+    cs0: crate::turbo::CommonSpace,
+    acc: [f64; 4],
+    acc0: [f64; 4],
+    series: std::collections::VecDeque<crate::turbo::TwinRecord>,
 }
 
 /// コンプレッサの状態（S-20）：流量（状態量）とステップの初めの値，右辺，瞬時の値，入口の平衡の手がかり，逆流の時間の積算とステップの初めの値．
@@ -445,6 +454,11 @@ impl System {
             }
         }
         for t in &turbines {
+            if let Some(i2) = t.inlet2 {
+                if !(i2 < volumes.len() && i2 != t.inlet && i2 != t.outlet) {
+                    return Err(SystemError::Config("twin-scroll：スクロール 2 の入口はスクロール 1 の入口とも出口とも違う容積"));
+                }
+            }
             if !(t.inlet != t.outlet && t.inlet < volumes.len() && t.outlet < volumes.len() && t.cfg.valid() && t.omega >= 0.0 && t.omega.is_finite()) {
                 return Err(SystemError::Config("タービン：違う 2 つの容積をつなぎ，径と絞りの面積と最適の速度比は正で有限，効率の最大は 0 より大きく 1 以下，角速度は 0 以上の有限"));
             }
@@ -659,7 +673,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default() }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default() }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
         s.fuel = fuel.map(|f| crate::fuel::FuelRt::new(f, n_cyl));
@@ -1006,6 +1020,10 @@ impl System {
         self.comp_work = self.comp_work0;
         self.turb_work = self.turb_work0;
         self.shaft_work = self.shaft_work0;
+        for t in self.turbs.iter_mut() {
+            t.cs = t.cs0;
+            t.acc = t.acc0;
+        }
         for s in self.shafts.iter_mut() {
             s.omega = s.w0;
             s.clamps = s.clamps0;
@@ -1069,6 +1087,10 @@ impl System {
         self.comp_work0 = self.comp_work;
         self.turb_work0 = self.turb_work;
         self.shaft_work0 = self.shaft_work;
+        for t in self.turbs.iter_mut() {
+            t.cs0 = t.cs;
+            t.acc0 = t.acc;
+        }
         for s in self.shafts.iter_mut() {
             s.w0 = s.omega;
             s.clamps0 = s.clamps;
@@ -1281,7 +1303,7 @@ impl System {
                     c.acc[7] += wgt * dt;
                 }
                 // 排気の温度の平均の積算（E-N01．S-16 の手順 1，2）：測る端の面の質量流量（管の向きが正）と，端のセルの温度
-                if let Some(x) = self.ex_limit.filter(|x| x.pipe == i) {
+                if let Some(x) = self.ex_limit.filter(|x| x.pipe == i || x.pipe2 == Some(i)) {
                     let p = &self.pipes[i];
                     let (f, area) = p.end_flux_value(x.left);
                     let m = f.m * area;
@@ -1471,9 +1493,19 @@ impl System {
                 if let Some(bc) = self.boost.as_mut() {
                     let p_boost = bc.acc[0] / bc.acc[1]; // E-B01
                     let mut a = self.valves[bc.c.valve].area;
+                    if let Some(v2) = bc.c.valve2 {
+                        a += self.valves[v2].area;
+                    }
                     if bc.c.on {
                         a = crate::turbo::wastegate_update(a, &bc.c, p_boost); // E-B02
-                        self.valves[bc.c.valve].area = a;
+                        match bc.c.valve2 {
+                            // twin-scroll：2 つを同じ面積で（S-24 の手順 7 の 2）
+                            Some(v2) => {
+                                self.valves[bc.c.valve].area = 0.5 * a;
+                                self.valves[v2].area = 0.5 * a;
+                            }
+                            None => self.valves[bc.c.valve].area = a,
+                        }
                     }
                     let omega = self.shafts.first().map_or(f64::NAN, |s| s.omega);
                     if bc.series.len() == crate::cylinder::N_REC {
@@ -1481,6 +1513,14 @@ impl System {
                     }
                     bc.series.push_back(crate::turbo::BoostRecord { p_boost, a_wg: a, omega });
                     bc.acc = [0.0; 2];
+                }
+                // twin-scroll の干渉の記録（S-24 の手順 6）
+                for t in self.turbs.iter_mut().filter(|t| t.t.inlet2.is_some()) {
+                    if t.series.len() == crate::cylinder::N_REC {
+                        t.series.pop_front();
+                    }
+                    t.series.push_back(crate::turbo::TwinRecord { rev: [t.acc[0], t.acc[1]], fwd: [t.acc[2], t.acc[3]] });
+                    t.acc = [0.0; 4];
                 }
                 // インタークーラの記録（E-IC01．S-23 の手順 3，4）
                 if let Some(c) = self.ic.as_mut() {
@@ -1570,9 +1610,13 @@ impl System {
                 }
             }
         }
-        // タービン（S-21 の手順 2〜5）
+        // タービン（S-21 の手順 2〜5．twin-scroll は S-24）
         for i in 0..self.turbs.len() {
             use crate::turbo::{isentropic_drop, turbine_efficiency, turbine_energy, turbine_flow, Side};
+            if self.turbs[i].t.inlet2.is_some() {
+                self.twin_turbine(i, add, wgt, dt)?;
+                continue;
+            }
             let rt = &mut self.turbs[i];
             let (ci, co) = (rt.t.inlet, rt.t.outlet);
             let (si, so) = (self.vols[ci].st, self.vols[co].st);
@@ -1591,7 +1635,7 @@ impl System {
                 return Err(TurboFail::Turbine(i));
             }
             let torque = crate::turbo::turbine_torque(&cfg, rt.t.omega, m, dh);
-            rt.st = crate::turbo::TurbineState { mdot: m, p_m: pm, pi_t: si.p / so.p, n_corr: rt.t.omega / (si.t / cfg.t_ref).sqrt(), u, dh_s: dh, nu, eta, power, torque }; // E-T01，E-T02
+            rt.st = crate::turbo::TurbineState { mdot: m, p_m: pm, pi_t: si.p / so.p, n_corr: rt.t.omega / (si.t / cfg.t_ref).sqrt(), u, dh_s: dh, nu, eta, power, torque, twin: None }; // E-T01，E-T02
             if add {
                 let (e_in, e_out) = turbine_energy(m, si.h, so.h, power); // E-T09
                 let y_up = if m >= 0.0 { si.y } else { so.y };
@@ -1674,6 +1718,78 @@ impl System {
     pub fn valve_area(&self, i: usize) -> f64 {
         self.valves[i].area
     }
+    /// twin-scroll の干渉の記録（古い順．S-24 の手順 6）．
+    pub fn twin_series(&self, i: usize) -> impl Iterator<Item = &crate::turbo::TwinRecord> {
+        self.turbs[i].series.iter()
+    }
+
+    /// twin-scroll のタービン（S-24 の手順 2〜6）．
+    fn twin_turbine(&mut self, i: usize, add: bool, wgt: f64, dt: f64) -> Result<(), TurboFail> {
+        use crate::turbo::{isentropic_drop, twin_eval, ScrollIn, Side};
+        let (c1, c2, co) = (self.turbs[i].t.inlet, self.turbs[i].t.inlet2.expect("twin-scroll"), self.turbs[i].t.outlet);
+        let (v1, v2, vo) = (self.vols[c1].st, self.vols[c2].st, self.vols[co].st);
+        let real = self.real.clone();
+        let gas = self.gas;
+        let rt = &mut self.turbs[i];
+        let scroll = |v: &VolumeState, w: &mut Warm| -> Result<ScrollIn, TurboFail> {
+            let (n, nf) = match &real {
+                Some(rg) => crate::turbo::inlet_moles(rg, v.t, v.rho, &v.y, w).map_err(|_| TurboFail::Turbine(i))?,
+                None => ([0.0; crate::thermo::NS], 0.0),
+            };
+            Ok(ScrollIn { side: Side { p: v.p, t: v.t, r: v.r, gamma: v.gamma }, h: v.h, y: v.y, n, nf })
+        };
+        let [w2a, w2b] = &mut rt.warm2;
+        let s1 = scroll(&v1, &mut rt.warm)?;
+        let s2 = scroll(&v2, w2a)?;
+        let so = scroll(&vo, w2b)?;
+        if rt.cs.t == 0.0 {
+            // 初めの共通の空間はスクロール 1 の入口の状態
+            rt.cs = crate::turbo::CommonSpace { h: s1.h, t: v1.t, y: s1.y, n: s1.n, nf: s1.nf };
+        }
+        let cfg = rt.t.cfg;
+        let temp = |h: f64, n: &[f64; crate::thermo::NS], nf: f64| match &real {
+            Some(rg) => crate::turbo::frozen_temperature(rg, n, nf, h),
+            None => Ok(h / gas.cp()),
+        };
+        let drop = |s: &ScrollIn| match &real {
+            Some(rg) => isentropic_drop(s.side.t, s.side.p, vo.p, &gas, Some((rg, &s.n, s.nf))),
+            None => isentropic_drop(s.side.t, s.side.p, vo.p, &gas, None),
+        };
+        let ev = twin_eval(&cfg, rt.t.omega, [&s1, &s2, &so], &rt.cs, temp, drop).map_err(|_| TurboFail::Turbine(i))?;
+        if !(ev.m1.is_finite() && ev.m2.is_finite() && ev.mr.is_finite() && ev.power.is_finite()) {
+            return Err(TurboFail::Turbine(i));
+        }
+        rt.cs = ev.cs;
+        let u = 0.5 * cfg.d_t * rt.t.omega;
+        rt.st = crate::turbo::TurbineState { mdot: ev.mr, p_m: ev.pm, pi_t: v1.p.max(v2.p) / vo.p, n_corr: rt.t.omega / (v1.t / cfg.t_ref).sqrt(), u, dh_s: ev.dh1.max(ev.dh2), nu: f64::NAN, eta: f64::NAN, power: ev.power, torque: ev.torque, twin: Some(ev) };
+        if add {
+            rt.acc[0] += wgt * dt * (-ev.m1).max(0.0);
+            rt.acc[1] += wgt * dt * (-ev.m2).max(0.0);
+            rt.acc[2] += wgt * dt * ev.m1.max(0.0);
+            rt.acc[3] += wgt * dt * ev.m2.max(0.0);
+            self.turb_work += wgt * dt * ev.power;
+            // スクロールの入口の容積（S-24 の手順 5 の 1）：順流は自分の状態で出る，逆流は共通の空間の状態で入る
+            for (v, m, s) in [(c1, ev.m1, &s1), (c2, ev.m2, &s2)] {
+                let k = &mut self.vols[v].k;
+                let (h, y) = if m >= 0.0 { (s.h, s.y) } else { (ev.cs.h, ev.cs.y) };
+                k[0] -= m;
+                k[1] -= m * h;
+                for j in 0..NY {
+                    k[2 + j] -= m * y[j];
+                }
+            }
+            // 出口の容積（E-W09．S-24 の手順 5 の 2）
+            let k = &mut self.vols[co].k;
+            let (h, y, p) = if ev.mr >= 0.0 { (ev.cs.h, ev.cs.y, ev.power) } else { (so.h, so.y, 0.0) };
+            k[0] += ev.mr;
+            k[1] += ev.mr * h - p;
+            for j in 0..NY {
+                k[2 + j] += ev.mr * y[j];
+            }
+        }
+        Ok(())
+    }
+
     /// タービンの瞬時の値（S-21 の範囲の 4）．
     pub fn turbine_state(&self, i: usize) -> crate::turbo::TurbineState {
         self.turbs[i].st
