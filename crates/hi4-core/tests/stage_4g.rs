@@ -175,7 +175,8 @@ fn k113_e_n06_e_n08_per_cylinder_correction() {
     // θ_del は，0°，90°，180°，270° を試して最も速く収まった 90°（この系の値．4 気筒の標準の系の値とは違う）
     let fuel = FuelControl { common: true, per_cyl: true, k_c: 0.25, k_cyl: 1.0, theta_del: 90f64.to_radians(), g: vec![1.05, 0.95], ..Default::default() };
     let mut s = twin(sensor, fuel);
-    for _ in 0..12 {
+    // d_n が幅に入るのは 11 サイクル目から（測った）．最後の 3 サイクル（11〜13）で判定する
+    for _ in 0..11 {
         s.step(CYCLE / OMEGA).unwrap();
     }
     // 最後の 2 サイクルは，ステップの終わりごとの (θ, φ_s) を記録する（E-N06 の定義どおりかを，テストの側で積み直して確かめる）
