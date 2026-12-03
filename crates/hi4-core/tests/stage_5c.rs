@@ -356,7 +356,8 @@ fn measure_turbo_inline4() {
             }
             let t = s.time();
             s.step(CYCLE / s.omega()).unwrap();
-            let b = s.boost_series().last().copied().unwrap();
+            // 回転数が変わるので，1 サイクル分の時間で区切りに届かないことがある（記録が無ければ飛ばす）
+            let Some(b) = s.boost_series().last().copied() else { continue };
             let tq = s.cylinder(0).last_cycle().map(|r| r.w_brake / (4.0 * PI)).unwrap_or(f64::NAN);
             if k >= 10 && t90.is_none() && b.p_boost >= 0.9 * 150e3 {
                 t90 = Some(s.time());
