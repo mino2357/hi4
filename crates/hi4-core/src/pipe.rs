@@ -7,7 +7,7 @@ use crate::end::{self, EndConfig, EndFail};
 use crate::flux::{hllc, Flux, Prim, Side};
 use crate::gas::Gas;
 use crate::thermo::{RealGas, Warm};
-use crate::wall::{self, Friction, Heat, WallMass};
+use crate::wall::{self, Friction, Heat, MonoMass, WallMass};
 use crate::{NB, NY};
 
 const NV: usize = 3 + NY;
@@ -38,6 +38,8 @@ pub struct PipeConfig {
     pub heat: Option<Heat>,
     /// 壁の熱容量（E-U01．S-07）．`None` なら壁温は `heat` の値に固定（E-U00）．`heat` が要る
     pub wall_mass: Option<WallMass>,
+    /// 触媒の担体の熱容量（E-U02．S-27）．担体の管（`monolith`）にだけ付ける．`heat` が要る（`heat.tw` は初めの担体の温度）
+    pub mono_mass: Option<MonoMass>,
     pub left: EndConfig,
     pub right: EndConfig,
     /// 勾配の制限関数（E-P10．既定は MC．S-01）
@@ -81,6 +83,7 @@ impl PipeConfig {
             friction: None,
             heat: None,
             wall_mass: None,
+            mono_mass: None,
             left: EndConfig::closed(),
             right: EndConfig::closed(),
             limiter: Limiter::Mc,
@@ -211,6 +214,8 @@ pub struct Pipe {
     ktw: Vec<f64>,
     cw: Vec<f64>,
     ae: Vec<f64>,
+    /// 担体の軸方向のコンダクタンス（面ごと．$N+1$ 個．両端は 0．E-U02．S-27 の手順 2 の 3）
+    gs: Vec<f64>,
     /// 外へ出た熱の積算 [J]（E-U01 の $h_e A_e (T_w - T_{amb})$），ステップの初めの値
     qout: f64,
     qout0: f64,
@@ -315,7 +320,7 @@ impl Pipe {
             }
         }
         // 壁の熱容量（S-07 の手順 3）：内側の面積は E-P03 の熱の項と同じ 4V/D
-        let (mut tw, mut cw, mut ae) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+        let (mut tw, mut cw, mut ae, mut gs) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n + 1]);
         if cfg.wall_mass.is_some() && cfg.monolith {
             return Err(Error::Config("触媒の担体の管には壁の熱容量を付けられない（担体の暖機 E-U02 は R-09 の範囲の外）"));
         }
@@ -339,6 +344,43 @@ impl Pipe {
                 let dt = cfg.cfl * cfg.dx[i] / (w.u.abs() + a);
                 if cw[i] / (h * ai + wm.h_e * ae[i]) < 10.0 * dt {
                     return Err(Error::Config("壁の時定数が刻みの 10 倍より短い"));
+                }
+            }
+        }
+        // 担体の熱容量（S-27 の手順 1，2，4）
+        if let Some(mm) = cfg.mono_mass {
+            if !cfg.monolith || cfg.wall_mass.is_some() || !mm.valid() {
+                return Err(Error::Config("担体の熱容量：担体の管にだけ，壁の熱容量と同時でなく，前面の断面積と材料の密度と比熱は正で有限，開口率は 0 と 1 の間，熱伝導率と外側の熱伝達率は 0 以上，周りの温度は正"));
+            }
+            let Some(ht) = cfg.heat else {
+                return Err(Error::Config("担体の熱容量には，壁の熱の設定（初めの担体の温度と倍率）が要る"));
+            };
+            if !(ht.tw > 0.0 && ht.tw.is_finite()) {
+                return Err(Error::Config("担体の初めの温度は正で有限"));
+            }
+            let solid = (1.0 - mm.ofa) * mm.a_front; // 材料の断面積（開口率はここで 1 回だけ掛ける）
+            let d_front = (4.0 * mm.a_front / std::f64::consts::PI).sqrt();
+            for i in 0..n {
+                tw[i] = ht.tw;
+                cw[i] = mm.rho_s * mm.c_s * solid * cfg.dx[i]; // C_mono
+                ae[i] = std::f64::consts::PI * d_front * cfg.dx[i];
+            }
+            for j in 1..n {
+                gs[j] = mm.k_s * solid / (0.5 * (cfg.dx[j - 1] + cfg.dx[j])); // G_s
+            }
+            for i in 0..n {
+                // 時定数が刻みの 10 倍より短い担体は受け付けない（層流の熱伝達率と，初めの状態の CFL の刻みで見る．軸方向は C/(2G_s)）
+                let (d, ai) = (cfg.diam[i], 4.0 * vol[i] / cfg.diam[i]);
+                let (mu, pr, cp) = match &cfg.real {
+                    None => (cfg.gas.mu, cfg.gas.pr, cfg.gas.cp()),
+                    Some(rg) => (rg.viscosity(init[i].p / (init[i].rho * rg.r_air())), rg.pr, 3.5 * rg.r_air()),
+                };
+                let h = ht.kh * 3.66 * cp * mu / (pr * d);
+                let w = &init[i];
+                let dt = cfg.cfl * cfg.dx[i] / (w.u.abs() + (1.4 * w.p / w.rho).sqrt());
+                let g2 = gs[i] + gs[i + 1];
+                if cw[i] / (h * ai + mm.h_e * ae[i]) < 10.0 * dt || (g2 > 0.0 && cw[i] / g2 < 10.0 * dt) {
+                    return Err(Error::Config("担体の時定数が刻みの 10 倍より短い"));
                 }
             }
         }
@@ -388,6 +430,7 @@ impl Pipe {
             ktw: vec![0.0; n],
             cw,
             ae,
+            gs,
             qout: 0.0,
             qout0: 0.0,
             stiff_fric: (0.0, 0),
@@ -458,13 +501,33 @@ impl Pipe {
     }
     /// 壁温（セルごと）．壁の熱容量が無ければ固定の値（E-U00）．
     pub fn wall_temperature(&self, i: usize) -> f64 {
-        match (&self.cfg.wall_mass, &self.cfg.heat) {
-            (Some(_), _) => self.tw[i],
-            (None, Some(h)) => h.tw,
+        match (self.has_mass(), &self.cfg.heat) {
+            (true, _) => self.tw[i],
+            (false, Some(h)) => h.tw,
             _ => f64::NAN,
         }
     }
-    /// 壁の熱容量の和 $\sum_i C_{w,i} T_{w,i}$ [J]（保存の検査）と，外へ出た熱の積算 [J]．
+    /// 壁温（担体の温度）の分布を与え直す（壁か担体の熱容量を持つ管だけ．初めの分布を一様でなくするとき．S-27 のテストの 3，4）．
+    pub fn set_wall_temperature(&mut self, f: impl Fn(usize) -> f64) {
+        if self.has_mass() {
+            for i in 0..self.n {
+                self.tw[i] = f(i);
+            }
+        }
+    }
+    /// 壁か担体の熱容量を持つか（壁温が状態か．E-U01，E-U02）．
+    fn has_mass(&self) -> bool {
+        self.cfg.wall_mass.is_some() || self.cfg.mono_mass.is_some()
+    }
+    /// 外側の熱伝達率と周りの温度（壁か担体の熱容量の設定から）．
+    fn outer(&self) -> Option<(f64, f64)> {
+        match (self.cfg.wall_mass, self.cfg.mono_mass) {
+            (Some(w), _) => Some((w.h_e, w.t_amb)),
+            (None, Some(m)) => Some((m.h_e, m.t_amb)),
+            _ => None,
+        }
+    }
+    /// 壁の熱容量の和 $\sum_i C_{w,i} T_{w,i}$ [J]（保存の検査）と，外へ出た熱の積算 [J]．担体の熱容量（S-27）も同じ．
     pub fn wall_energy(&self) -> (f64, f64) {
         ((0..self.n).map(|i| self.cw[i] * self.tw[i]).sum(), self.qout)
     }
@@ -878,7 +941,7 @@ impl Pipe {
                 Some(ht) => {
                     let h = wall::heat_coeff(&g, self.cfg.friction.as_ref(), ht, rho, u, d);
                     // 壁温：熱容量があればセルの状態（E-U01），なければ一定（E-U00）
-                    let tw = if self.cfg.wall_mass.is_some() { self.tw[i] } else { ht.tw };
+                    let tw = if self.has_mass() { self.tw[i] } else { ht.tw };
                     wall::heat_flux(h, tw, self.temp[i])
                 }
                 None => 0.0,
@@ -887,12 +950,18 @@ impl Pipe {
             let q_gas = 4.0 / d * qw * v;
             self.k[2][i] = -(ar * self.fe_l[i + 1] - al * self.fe_r[i]) / v + q_gas / v;
             self.qwall += q_gas;
-            if let Some(wm) = &self.cfg.wall_mass {
-                self.ktw[i] = wall::wall_rate(self.cw[i], q_gas, wm.h_e, self.ae[i], wm.t_amb, self.tw[i]); // E-U01
+            if let Some((h_e, t_amb)) = self.outer() {
+                self.ktw[i] = if self.cfg.mono_mass.is_some() {
+                    // 軸方向の熱：隣どうしで符号が逆の同じ数（S-27 の手順 3）
+                    let cond = if i + 1 < n { self.gs[i + 1] * (self.tw[i + 1] - self.tw[i]) } else { 0.0 } - if i > 0 { self.gs[i] * (self.tw[i] - self.tw[i - 1]) } else { 0.0 };
+                    wall::mono_rate(self.cw[i], q_gas, cond, h_e, self.ae[i], t_amb, self.tw[i]) // E-U02
+                } else {
+                    wall::wall_rate(self.cw[i], q_gas, h_e, self.ae[i], t_amb, self.tw[i]) // E-U01
+                };
                 // 壁の時定数 C_w / (h_c A_i + h_e A_e)（h_c は q_w / (T_w − T) から．差が 0 なら熱伝達率を直接求めない分，飛ばす）
                 let dtw = self.tw[i] - self.temp[i];
                 if dtw != 0.0 {
-                    let tau_w = self.cw[i] / ((qw / dtw).abs() * 4.0 * v / d + wm.h_e * self.ae[i]);
+                    let tau_w = self.cw[i] / ((qw / dtw).abs() * 4.0 * v / d + h_e * self.ae[i]);
                     if tau_w < self.stiff_wall.0 {
                         self.stiff_wall = (tau_w, i);
                     }
@@ -1000,9 +1069,9 @@ impl Pipe {
             }
         }
         // 壁温を同じ段，同じ係数で更新する．外へ出た熱を積算する（保存の検査）
-        if let Some(wm) = self.cfg.wall_mass {
+        if let Some((h_e, t_amb)) = self.outer() {
             for i in 0..self.n {
-                self.qout += wgt * dt * wm.h_e * self.ae[i] * (self.tw[i] - wm.t_amb);
+                self.qout += wgt * dt * h_e * self.ae[i] * (self.tw[i] - t_amb);
                 self.tw[i] = a * self.tw0[i] + b * (self.tw[i] + dt * self.ktw[i]);
             }
         }

@@ -48,4 +48,4 @@ pub use fuel::{FuelControl, FuelRecord};
 pub use sensor::{AfSensor, SensorProbe, SensorRecord, SensorState};
 pub use thermo::RealGas;
 pub use turbo::{Compressor, CompressorConfig, CompressorState, Recirc, ThrottleMove, Turbine, TurbineConfig, TurbineState, VolumeValve};
-pub use wall::{Friction, Heat, WallMass};
+pub use wall::{Friction, Heat, MonoMass, WallMass};
