@@ -316,55 +316,83 @@ fn k15_turbo_config_errors() {
     assert!(e.build().is_err(), "過給と EGR の組み合わせを通した");
 }
 
-/// 測ること（S-22 の 1〜3．予測として記録．判定しない．4 気筒の過給の系は重いので手で走らせる）．
+/// 測ることの経過を 1 行ずつファイルに足す（時間の上限で止められても経過が残るように）．`HI4_OUT` が無ければ書かない．
+fn log_line(name: &str, line: &str) {
+    use std::io::Write;
+    println!("{line}");
+    if let Ok(dir) = std::env::var("HI4_OUT") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{dir}/{name}")) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// 測ること 1（S-22．予測として記録．判定しない．重いので手で走らせる）：4 気筒（3000 rpm，全負荷，目標 150 kPa）の定常点．上限 100 サイクル．毎サイクルの経過を残す．
 #[test]
 #[ignore]
-fn measure_turbo_inline4() {
-    use hi4_core::{Dynamics, Dyno};
-    std::thread::scope(|sc| {
-        // 1. 定常点（3000 rpm，全負荷，目標 150 kPa．K-14 の 4 気筒の燃焼の系の分．上限 300 サイクル）
-        let h = sc.spawn(|| {
-            let e = inline4_turbo(150e3);
-            let sm = e.simple_match().unwrap();
-            let mut s = e.build().unwrap();
-            let t0 = std::time::Instant::now();
-            let r = hi4_core::run_boost(&mut s, 300, 1e-3).unwrap();
-            let sec = t0.elapsed().as_secs_f64() / r.cycles as f64;
-            let p: Vec<String> = s.boost_series().map(|x| format!("{:.1}", x.p_boost / 1e3)).collect();
-            format!(
-                "定常点：{r:?}（1 サイクル {sec:.1} s）；簡易計算 {:.1} krpm，A {:.3e}，p03 {:.1} kPa；最後の ω {:.1} krpm，タービンの入口 {:.1} kPa，{:.0} K；過給圧の列（直近）{}",
-                sm.omega * 30.0 / PI / 1e3,
-                sm.a_wg,
-                sm.p03 / 1e3,
-                s.shaft_state(0).0 * 30.0 / PI / 1e3,
+fn measure_turbo_steady_inline4() {
+    let e = inline4_turbo(150e3);
+    let sm = e.simple_match().unwrap();
+    log_line("turbo_steady.txt", &format!("簡易計算：{:.1} krpm，A {:.3e}，p03 {:.1} kPa，過給圧 {:.1} kPa（解けた {}，届く {}）", sm.omega * 30.0 / PI / 1e3, sm.a_wg, sm.p03 / 1e3, sm.p_boost / 1e3, sm.solved, sm.reachable));
+    let mut s = e.build().unwrap();
+    let t0 = std::time::Instant::now();
+    let mut w = vec![];
+    let mut a = vec![];
+    for k in 1..=100 {
+        s.step(CYCLE / OMEGA_E).unwrap();
+        let Some(b) = s.boost_series().last().copied() else { continue };
+        w.push(b.omega);
+        a.push(b.a_wg);
+        let st = hi4_core::turbo::turbo_steady(&w, &a, BoostControl::A_MAX, 1e-3);
+        let r = s.cylinder(0).last_cycle();
+        log_line(
+            "turbo_steady.txt",
+            &format!(
+                "サイクル {k}（{:.0} s）：過給圧 {:.2} kPa，{:.2} krpm，A {:.3e}，タービンの入口 {:.1} kPa・{:.0} K，サージタンク {:.0} K，IMEP {:.3} MPa，BSFC 用の燃料 {:.3e} kg，K-12 {st:?}",
+                t0.elapsed().as_secs_f64(),
+                b.p_boost / 1e3,
+                b.omega * 30.0 / PI / 1e3,
+                b.a_wg,
                 s.volume_state(3).p / 1e3,
                 s.volume_state(3).t,
-                p.join(" ")
-            )
-        });
-        // 2. 過渡：2000 rpm，負荷のトルク 80 N·m で，スロットルを 0.2 から 1 へ開く（回転数は自由）
-        let mut e = inline4_turbo(150e3);
-        e.rpm = 2000.0;
-        e.intake_psi = 0.2;
-        e.dynamics = Some(Dynamics::new(Dyno::Torque(80.0)));
-        let mut s = e.build().unwrap();
-        let mut out = vec![];
-        let mut t90 = None;
-        for k in 0..60 {
-            if k == 10 {
-                s.set_link_psi(0, true, 1.0).unwrap();
-            }
-            let t = s.time();
-            s.step(CYCLE / s.omega()).unwrap();
-            // 回転数が変わるので，1 サイクル分の時間で区切りに届かないことがある（記録が無ければ飛ばす）
-            let Some(b) = s.boost_series().last().copied() else { continue };
-            let tq = s.cylinder(0).last_cycle().map(|r| r.w_brake / (4.0 * PI)).unwrap_or(f64::NAN);
-            if k >= 10 && t90.is_none() && b.p_boost >= 0.9 * 150e3 {
-                t90 = Some(s.time());
-            }
-            out.push(format!("{:.3}s:{:.1}kPa/{:.0}krpm/{:.0}rpm/{:.0}N·m", t, b.p_boost / 1e3, b.omega * 30.0 / PI / 1e3, s.omega() * 30.0 / PI, tq));
+                s.volume_state(0).t,
+                r.map_or(f64::NAN, |r| r.imep / 1e6),
+                r.map_or(f64::NAN, |r| r.m_inj)
+            ),
+        );
+        if st.is_some() {
+            break;
         }
-        println!("過渡：90 % に達した時刻 {t90:?}；{}", out.join(" "));
-        println!("{}", h.join().unwrap());
-    });
+    }
+}
+
+/// 測ること 2（S-22．予測として記録．判定しない）：過渡．2000 rpm を保つ動力計の回転数の制御で，スロットルを 0.2 から 1 へ開く．毎サイクルの経過を残す．
+#[test]
+#[ignore]
+fn measure_turbo_transient_inline4() {
+    use hi4_core::{Dynamics, Dyno};
+    let mut e = inline4_turbo(150e3);
+    e.rpm = 2000.0;
+    e.intake_psi = 0.2;
+    e.dynamics = Some(Dynamics::new(Dyno::speed(2000.0)));
+    let mut s = e.build().unwrap();
+    let t0 = std::time::Instant::now();
+    let mut t_open = f64::NAN;
+    let mut t90 = None;
+    for k in 0..60 {
+        if k == 10 {
+            s.set_link_psi(0, true, 1.0).unwrap();
+            t_open = s.time();
+        }
+        s.step(CYCLE / s.omega()).unwrap();
+        let Some(b) = s.boost_series().last().copied() else { continue };
+        let tq = s.cylinder(0).last_cycle().map(|r| r.w_brake / (4.0 * PI)).unwrap_or(f64::NAN);
+        if k >= 10 && t90.is_none() && b.p_boost >= 0.9 * 150e3 {
+            t90 = Some(s.time() - t_open);
+        }
+        log_line(
+            "turbo_transient.txt",
+            &format!("サイクル {k}（{:.0} s）：時刻 {:.3} s，過給圧 {:.2} kPa，{:.1} krpm，A {:.3e}，機関 {:.0} rpm，軸トルク {:.1} N·m，90 % に達するまで {t90:?} s", t0.elapsed().as_secs_f64(), s.time(), b.p_boost / 1e3, b.omega * 30.0 / PI / 1e3, b.a_wg, s.omega() * 30.0 / PI, tq),
+        );
+    }
 }

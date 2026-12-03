@@ -641,3 +641,36 @@ impl SimpleInput {
         SimpleResult { omega: w, a_wg: 0.0, p03, p_boost: pb, mdot_c: mc, mdot_f: mf, mdot_t: mt, mdot_wg: 0.0, solved: true, reachable: false }
     }
 }
+
+// ───────────────────────── インタークーラ（段階 5d．仕様 S-23．E-IC01） ─────────────────────────
+
+/// インタークーラの記録の設定（S-23 の手順 3，4）：中心部の管の番号，入口と出口のタンク（容積）の番号，壁温 [K]．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IcProbe {
+    pub pipe: usize,
+    pub tank_in: usize,
+    pub tank_out: usize,
+    pub tw: f64,
+}
+
+/// 1 サイクルの記録（S-23 の手順 3，4）：冷却の効率（「無い」なら None），入口と出口の質量流量で重みを付けた平均の温度 [K]，
+/// 入口と出口のタンクの圧力の脈動の振幅（最大 − 最小）[Pa]，タンクの間の圧力の差の時間の平均 [Pa]．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IcRecord {
+    pub eps: Option<f64>,
+    pub t_in: Option<f64>,
+    pub t_out: Option<f64>,
+    pub dp_in: f64,
+    pub dp_out: f64,
+    pub dp_core: f64,
+}
+
+/// E-IC01：冷却の効率．入口か出口の平均が「無い」か，入口の温度が壁温の近く（1 K 未満）なら None．
+pub fn ic_efficiency(t_in: Option<f64>, t_out: Option<f64>, tw: f64) -> Option<f64> {
+    let (a, b) = (t_in?, t_out?);
+    if (a - tw).abs() < 1.0 {
+        return None;
+    }
+    let e = (a - b) / (a - tw); // E-IC01
+    e.is_finite().then_some(e)
+}
