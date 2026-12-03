@@ -55,6 +55,8 @@ pub enum Link {
     Junction { index: usize, phi: f64 },
     /// 気筒（番号）の吸気弁（`intake` が真）か排気弁（S-08．開口の比は $C_d A_v(\theta)/A_p$）
     Cylinder { index: usize, intake: bool },
+    /// タービン（番号）の 1 次元のスクロール（S-26）：管の右の端を，スクロールの出口の絞りと翼車の絞りの直列（E-T07，E-T10）でタービンの出口の容積へつなぐ
+    Turbine { index: usize },
 }
 
 /// 回転の設定（S-08．回転数は一定）．
@@ -412,6 +414,8 @@ struct TurbRt {
     acc: [f64; 4],
     acc0: [f64; 4],
     series: std::collections::VecDeque<crate::turbo::TwinRecord>,
+    /// 1 次元のスクロールの管の番号（S-26．右の端がタービン）．`None` なら準定常の形（入口の容積）
+    scroll: Option<usize>,
 }
 
 /// コンプレッサの状態（S-20）：流量（状態量）とステップの初めの値，右辺，瞬時の値，入口の平衡の手がかり，逆流の時間の積算とステップの初めの値．
@@ -470,7 +474,25 @@ impl System {
                 return Err(SystemError::Config("コンプレッサ：違う 2 つの容積をつなぎ，径，気体の柱，slip factor，曲線の幅は正で有限，高さと流量 0 の揚程は 0 以上，角速度は 0 以上の有限"));
             }
         }
-        for t in &turbines {
+        // 1 次元のスクロール（S-26 の手順 1，テストの 6）：管の右の端だけ，1 つのタービンに 1 本，twin-scroll とは組まない
+        let mut scrolls: Vec<Option<usize>> = vec![None; turbines.len()];
+        for (i, l) in links.iter().enumerate() {
+            for (side, l) in l.iter().enumerate() {
+                if let Link::Turbine { index } = *l {
+                    if side != 1 || index >= turbines.len() || scrolls[index].is_some() || turbines[index].inlet2.is_some() {
+                        return Err(SystemError::Config("1 次元のスクロール：管の右の端を，あるタービン（single-scroll）に 1 本だけつなぐ"));
+                    }
+                    scrolls[index] = Some(i);
+                }
+            }
+        }
+        for (k, t) in turbines.iter().enumerate() {
+            if scrolls[k].is_some() {
+                if !(t.outlet < volumes.len() && t.cfg.valid() && t.omega >= 0.0 && t.omega.is_finite()) {
+                    return Err(SystemError::Config("タービン（1 次元のスクロール）：出口の容積があり，径と絞りの面積と最適の速度比は正で有限，効率の最大は 0 より大きく 1 以下，角速度は 0 以上の有限"));
+                }
+                continue;
+            }
             if let Some(i2) = t.inlet2 {
                 if !(i2 < volumes.len() && i2 != t.inlet && i2 != t.outlet) {
                     return Err(SystemError::Config("twin-scroll：スクロール 2 の入口はスクロール 1 の入口とも出口とも違う容積"));
@@ -644,6 +666,13 @@ impl System {
                         let psi = v.cd * v.area(v.lift(th, v.phase.value(en.rpm, en.load))) / a_end; // E-E01
                         EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u }
                     }
+                    Link::Turbine { index } => {
+                        // 作る時点のタービンの出口の容積の状態（段ごとに，その段の容積の状態に置き換える）
+                        let v = &vols[turbines[index].outlet];
+                        let m = v.q[0];
+                        let y: [f64; NY] = std::array::from_fn(|k| v.q[2 + k] / m);
+                        EndConfig { psi: 1.0, p0: init_pressure(v, &gas, &real), t0: v.st.t, y0: y }
+                    }
                     Link::Junction { index, .. } => {
                         if index >= junctions.len() {
                             return Err(SystemError::Config("つなぎ先の合流部の番号が無い"));
@@ -701,7 +730,10 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default() }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        for (t, sc) in s.turbs.iter_mut().zip(scrolls) {
+            t.scroll = sc;
+        }
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
         s.fuel = fuel.map(|f| crate::fuel::FuelRt::new(f, n_cyl));
@@ -963,6 +995,12 @@ impl System {
                     let st = self.vols[index].st;
                     // 容積による合流部も同じ：管端は容積のよどみ圧と比全 enthalpy をそのまま見る（E-J06，E-J07）
                     let e = EndConfig { psi, p0: st.p, t0: st.t, y0: st.y };
+                    self.pipes[i].set_end_vessel(side == 0, e, st.gamma, st.r, st.h);
+                }
+                if let Link::Turbine { index } = *l {
+                    // 1 次元のスクロール（S-26 の手順 2 の 2）：逆流の容器はタービンの出口の容積（$p_4$，$T_4$，$h_4$，組成）
+                    let st = self.vols[self.turbs[index].t.outlet].st;
+                    let e = EndConfig { psi: 1.0, p0: st.p, t0: st.t, y0: st.y };
                     self.pipes[i].set_end_vessel(side == 0, e, st.gamma, st.r, st.h);
                 }
             }
@@ -1379,7 +1417,13 @@ impl System {
                 }
                 // (c) 管端の流束を，向きを反転して容積に足す（E-V01〜E-V03．容積へ入る向きが正）
                 for side in 0..2 {
-                    if let Link::Volume { index, .. } = self.links[i][side] {
+                    // 1 次元のスクロール（S-26 の手順 4 の 2）：管の右の端の面の流束を，そのままタービンの出口の容積へ（仕事率は turbo で引いた）
+                    let vol = match self.links[i][side] {
+                        Link::Volume { index, .. } => Some(index),
+                        Link::Turbine { index } => Some(self.turbs[index].t.outlet),
+                        _ => None,
+                    };
+                    if let Some(index) = vol {
                         let (f, area) = self.pipes[i].end_flux_value(side == 0);
                         let sgn = if side == 0 { -area } else { area };
                         let k = &mut self.vols[index].k;
@@ -1451,7 +1495,8 @@ impl System {
             let name = self.vols[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
         }
-        if let Err(e) = self.turbo(false, 0.0, 0.0) {
+        // ステップの終わりの記録（積まない．`dt` が正なのは「管の原始変数がある」印．作った時点の呼び出しは 0）
+        if let Err(e) = self.turbo(false, 0.0, dt) {
             let t = self.t;
             return Err(self.abort_all(e.at(t)));
         }
@@ -1677,6 +1722,13 @@ impl System {
                 self.twin_turbine(i, add, wgt, dt)?;
                 continue;
             }
+            if let Some(pipe) = self.turbs[i].scroll {
+                // 作った時点（最初のステップの前）は管の原始変数がまだ無い（`begin_step` で求める）ので，状態は最初の段で求める
+                if dt > 0.0 {
+                    self.scroll_turbine(i, pipe, add, wgt, dt)?;
+                }
+                continue;
+            }
             let rt = &mut self.turbs[i];
             let (ci, co) = (rt.t.inlet, rt.t.outlet);
             let (si, so) = (self.vols[ci].st, self.vols[co].st);
@@ -1789,6 +1841,74 @@ impl System {
     /// twin-scroll の干渉の記録（古い順．S-24 の手順 6）．
     pub fn twin_series(&self, i: usize) -> impl Iterator<Item = &crate::turbo::TwinRecord> {
         self.turbs[i].series.iter()
+    }
+
+    /// 1 次元のスクロールのタービン（S-26 の手順 2〜6）：管 `pipe` の右の端を，スクロールの出口の絞りと翼車の絞りの直列でタービンの出口の容積へつなぐ管端の問題として解く．
+    /// `add` なら，その解を管の次の段の右辺の流束にし（管の `set_end_override`），出口の容積から仕事率を引く（面の流束は管を進めた後に容積へ足す）．
+    fn scroll_turbine(&mut self, i: usize, pipe: usize, add: bool, wgt: f64, dt: f64) -> Result<(), TurboFail> {
+        use crate::turbo::{isentropic_drop, turbine_efficiency, turbine_flow, Side};
+        let co = self.turbs[i].t.outlet;
+        let so = self.vols[co].st;
+        let cfg = self.turbs[i].t.cfg;
+        let out = Side { p: so.p, t: so.t, r: so.r, gamma: so.gamma };
+        let a_end = self.pipes[pipe].end_flux_value(false).1;
+        // 絞りを通る流束（端へ向かう向きが正）：流出は管端のよどみの状態（凍結した γ，R．Q-05）から $p_4$ へ，流入は出口の容積から管端の静圧へ（E-T07，E-T10）．
+        // $p_4$ は `e.p0`（超音速の流出の枝は `e.p0` を 0 にして通せる流束の上限を見る）．翼車の側が求まらなければ NaN（管端の解き方が誤りを返す）
+        let th = |gas: &crate::Gas, _gv: &crate::Gas, e: &EndConfig, rho_b: f64, u_b: f64, p_b: f64, outflow: bool| -> f64 {
+            let o = Side { p: e.p0, ..out };
+            let inl = if outflow {
+                let (p0, t0) = crate::end::stagnation(gas, rho_b, u_b, p_b);
+                Side { p: p0, t: t0, r: gas.r, gamma: gas.gamma }
+            } else {
+                Side { p: p_b, t: so.t, r: gas.r, gamma: gas.gamma }
+            };
+            match turbine_flow(&cfg, inl, o) {
+                Some((m, _)) => m / a_end,
+                None => f64::NAN,
+            }
+        };
+        let p = &self.pipes[pipe];
+        // 逆流の容器は出口の容積の今の状態（段では `connect` が同じ値を管に渡している）
+        let ec = EndConfig { psi: 1.0, p0: so.p, t0: so.t, y0: so.y };
+        let r = p.end_trial_gen(false, &ec, so.gamma, so.r, so.h, &th).map_err(|_| TurboFail::Turbine(i))?;
+        // 解いた管端の状態から，よどみの状態，流量（面の流束そのもの），中間の圧力
+        let (gas, t_cell, rho_cell) = p.end_gas(false);
+        let (rho_b, u_b, p_b) = (r.bnd.rho, r.bnd.u, r.bnd.p);
+        let m = r.flux.m * a_end;
+        let (p0b, t0b) = if u_b > 0.0 { crate::end::stagnation(&gas, rho_b, u_b, p_b) } else { (p_b, t_cell) };
+        let pm = if m > 0.0 {
+            turbine_flow(&cfg, Side { p: p0b, t: t0b, r: gas.r, gamma: gas.gamma }, out).map(|x| x.1)
+        } else {
+            turbine_flow(&cfg, Side { p: p_b, t: so.t, r: gas.r, gamma: gas.gamma }, out).map(|x| x.1)
+        }
+        .ok_or(TurboFail::Turbine(i))?;
+        let y_cell = p.prim(p.n() - 1).y;
+        let rt = &mut self.turbs[i];
+        // 落差（E-T03）：端のよどみの状態から $p_4$ まで，端のセルの組成を凍結（S-26 の手順 3）．逆流では 0
+        let dh = if m > 0.0 {
+            match &self.real {
+                None => isentropic_drop(t0b, p0b, so.p, &self.gas, None),
+                Some(rg) => crate::turbo::inlet_moles(rg, t_cell, rho_cell, &y_cell, &mut rt.warm).and_then(|(n, nf)| isentropic_drop(t0b, p0b, so.p, &self.gas, Some((rg, &n, nf)))),
+            }
+            .map_err(|_| TurboFail::Turbine(i))?
+        } else {
+            0.0
+        };
+        let u = 0.5 * cfg.d_t * rt.t.omega; // E-T05
+        let (nu, eta) = turbine_efficiency(&cfg, u, dh); // E-T04，E-T06
+        let power = if m > 0.0 { eta * m * dh } else { 0.0 }; // E-T08
+        if !(m.is_finite() && power.is_finite()) {
+            return Err(TurboFail::Turbine(i));
+        }
+        let torque = crate::turbo::turbine_torque(&cfg, rt.t.omega, m, dh);
+        rt.st = crate::turbo::TurbineState { mdot: m, p_m: pm, pi_t: p0b / so.p, n_corr: rt.t.omega / (t0b / cfg.t_ref).sqrt(), u, dh_s: dh, nu, eta, power, torque, twin: None }; // E-T01，E-T02
+        if add {
+            self.pipes[pipe].set_end_override(false, r);
+            // 出口の容積は，管端の面の流束（管を進めた後に足す）から仕事率を引く（E-T09 の $h_{03}$ を面の比全 enthalpy と読む．S-26 の手順 4 の 2）
+            self.vols[co].k[1] -= power;
+            self.turb_work += wgt * dt * power;
+        }
+        Ok(())
     }
 
     /// twin-scroll のタービン（S-24 の手順 2〜6）．
