@@ -19,7 +19,7 @@ fn vol(name: &str, v: f64, p: f64, t: f64) -> (VolumeConfig, VolumeInit) {
 }
 
 fn turb(inlet: usize, outlet: usize, omega: f64) -> Turbine {
-    Turbine { inlet, outlet, cfg: TurbineConfig::default(), omega }
+    Turbine { inlet, inlet2: None, outlet, cfg: TurbineConfig::default(), omega }
 }
 
 fn parts(vols: Vec<(VolumeConfig, VolumeInit)>, turbines: Vec<Turbine>, valves: Vec<VolumeValve>, compressors: Vec<Compressor>, real: bool) -> SystemParts {

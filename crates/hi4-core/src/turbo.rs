@@ -247,6 +247,8 @@ impl TurbineConfig {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turbine {
     pub inlet: usize,
+    /// twin-scroll のスクロール 2 の入口の容積（S-24）．`None` なら single-scroll
+    pub inlet2: Option<usize>,
     pub outlet: usize,
     pub cfg: TurbineConfig,
     pub omega: f64,
@@ -268,6 +270,8 @@ pub struct TurbineState {
     pub power: f64,
     /// トルク $\tau_t$ [N·m]（S-22 の手順 1 の 2）
     pub torque: f64,
+    /// twin-scroll の評価（S-24．single-scroll なら None）
+    pub twin: Option<TwinEval>,
 }
 
 /// Illinois 法（S-02 と同じ．回数の上限 200）：`f(lo) ≥ 0 ≥ f(hi)` の区間の根．
@@ -464,6 +468,8 @@ pub fn shaft_rate(s: &Shaft, omega: f64, tau_t: f64, tau_c: f64) -> f64 {
 pub struct BoostControl {
     pub volume: usize,
     pub valve: usize,
+    /// twin-scroll の 2 つ目のウェイストゲートの弁（S-24 の手順 7 の 2）．あれば 2 つを同じ面積で動かし，その和を $A_{wg}$ とする
+    pub valve2: Option<usize>,
     pub p_target: f64,
     pub a_max: f64,
     pub k_wg: f64,
@@ -673,4 +679,138 @@ pub fn ic_efficiency(t_in: Option<f64>, t_out: Option<f64>, tw: f64) -> Option<f
     }
     let e = (a - b) / (a - tw); // E-IC01
     e.is_finite().then_some(e)
+}
+
+// ───────────────────────── twin-scroll（段階 5e．仕様 S-24．E-W01〜E-W09） ─────────────────────────
+
+/// twin-scroll の入口の 1 つ（容積）の状態：よどみの値と全 enthalpy [J/kg]，質量分率，凍結した組成（10 種と燃料の蒸気のモル数 [mol/kg]．比熱が一定の気体では使わない）．
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollIn {
+    pub side: Side,
+    pub h: f64,
+    pub y: [f64; NY],
+    pub n: [f64; NS],
+    pub nf: f64,
+}
+
+/// 共通の空間の状態（E-W05）：全 enthalpy，温度，質量分率，凍結した組成．入る流れが無いときは前の値のまま．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CommonSpace {
+    pub h: f64,
+    pub t: f64,
+    pub y: [f64; NY],
+    pub n: [f64; NS],
+    pub nf: f64,
+}
+
+/// twin-scroll の 1 回の評価の結果：スクロール 1，2 と翼車の流量，中間の圧力，共通の空間，スクロールごとの落差，仕事率，トルク，反復の回数．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TwinEval {
+    pub m1: f64,
+    pub m2: f64,
+    pub mr: f64,
+    pub pm: f64,
+    pub cs: CommonSpace,
+    pub dh1: f64,
+    pub dh2: f64,
+    pub power: f64,
+    pub torque: f64,
+    pub iters: usize,
+}
+
+/// twin-scroll の流量の組（スクロール 1，2，翼車，中間の圧力）．
+type Flows = (f64, f64, f64, f64);
+
+/// E-W05：共通の空間へ入る流れ（順流のスクロールと，逆流の翼車）の質量の重みの平均．入る流れが無ければ `None`（前の値のまま）．
+fn mix(m1: f64, m2: f64, mr: f64, s1: &ScrollIn, s2: &ScrollIn, out: &ScrollIn) -> Option<(f64, [f64; NY], [f64; NS], f64)> {
+    let ins = [(m1.max(0.0), s1), (m2.max(0.0), s2), ((-mr).max(0.0), out)];
+    let tot: f64 = ins.iter().map(|x| x.0).sum();
+    if tot <= 0.0 {
+        return None;
+    }
+    let h = ins.iter().map(|(m, s)| m * s.h).sum::<f64>() / tot; // E-W05
+    let y = std::array::from_fn(|k| ins.iter().map(|(m, s)| m * s.y[k]).sum::<f64>() / tot);
+    let n = std::array::from_fn(|k| ins.iter().map(|(m, s)| m * s.n[k]).sum::<f64>() / tot);
+    let nf = ins.iter().map(|(m, s)| m * s.nf).sum::<f64>() / tot;
+    Some((h, y, n, nf))
+}
+
+/// E-W08 の仕事率と，S-22 の形に開いたトルク（スクロールごとの和）．翼車が逆流（$\dot m_r \le 0$）なら 0（S-24 の手順 4．利用者の指摘）．
+fn twin_power(c: &TurbineConfig, omega: f64, m: [f64; 2], mr: f64, dh: [f64; 2]) -> (f64, f64) {
+    let sum_in: f64 = m.iter().filter(|&&x| x > 0.0).sum();
+    if mr <= 0.0 || sum_in <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let frac = mr / sum_in; // E-W08 の max(ṁ_r, 0)/Σ ṁ_j
+    let u = 0.5 * c.d_t * omega;
+    let (mut p, mut t) = (0.0, 0.0);
+    for k in 0..2 {
+        if m[k] > 0.0 && dh[k] > 0.0 {
+            let (_, eta) = turbine_efficiency(c, u, dh[k]);
+            p += eta * m[k] * frac * dh[k]; // E-W08
+            t += turbine_torque(c, omega, m[k] * frac, dh[k]);
+        }
+    }
+    (p, t)
+}
+
+/// twin-scroll の 1 回の評価（S-24 の手順 2〜4）：流量と共通の空間の不動点の反復（$\lvert\Delta T_m\rvert \le 10^{-12} T_m$．回数の上限 50），落差，仕事率．
+/// `temp` は共通の空間の全 enthalpy と組成から温度を出す（凍結した組成．比熱が一定の気体は $H/c_p$）．`drop` はスクロールの落差（E-W06，E-W07）．
+pub fn twin_eval(
+    c: &TurbineConfig,
+    omega: f64,
+    ins: [&ScrollIn; 3],
+    prev: &CommonSpace,
+    temp: impl Fn(f64, &[f64; NS], f64) -> Result<f64, ThermoFail>,
+    drop: impl Fn(&ScrollIn) -> Result<f64, ThermoFail>,
+) -> Result<TwinEval, ThermoFail> {
+    let [s1, s2, out] = ins;
+    // 1 回の評価：温度 t_m で流量を求め，入る流れから共通の空間を作る
+    let once = |t_m: f64| -> Result<(Flows, CommonSpace), ThermoFail> {
+        let f = twin_flow(c, s1.side, s2.side, out.side, t_m).ok_or(ThermoFail::OutOfRange)?; // E-W01〜E-W04
+        let next = match mix(f.0, f.1, f.2, s1, s2, out) {
+            Some((h, y, n, nf)) => CommonSpace { h, t: temp(h, &n, nf)?, y, n, nf },
+            None => *prev, // E-W05（入る流れが無ければ前の値のまま）
+        };
+        Ok((f, next))
+    };
+    let mut cs = *prev;
+    let mut res = None;
+    for it in 1..=50 {
+        let (f, next) = once(cs.t)?;
+        let done = (next.t - cs.t).abs() <= 1e-12 * cs.t;
+        cs = next;
+        if done {
+            res = Some((f.0, f.1, f.2, f.3, it));
+            break;
+        }
+    }
+    if res.is_none() {
+        // 流量がほぼ 0 で，反復ごとに流れの向き（入る流れ）が入れ替わると不動点の反復が往復する．混ぜる重みは流量とともに連続に 0 へ近づくので，
+        // g(T) = T_m(流量(T)) − T は連続．入る流れの候補の温度の範囲で挟み込む（S-24 の手順 3．承認の後に足した）
+        let ts = [s1.side.t, s2.side.t, out.side.t, prev.t];
+        let lo = ts.iter().cloned().fold(f64::INFINITY, f64::min) * 0.99;
+        let hi = ts.iter().cloned().fold(0.0, f64::max) * 1.01;
+        let g = |t: f64| once(t).map(|(_, n)| n.t - t).unwrap_or(f64::NAN);
+        let t = illinois(g, lo, hi).ok_or(ThermoFail::OutOfRange)?;
+        let (f, next) = once(t)?;
+        cs = next;
+        res = Some((f.0, f.1, f.2, f.3, 51));
+    }
+    let (m1, m2, mr, pm, iters) = res.ok_or(ThermoFail::OutOfRange)?;
+    let dh = [drop(s1)?, drop(s2)?]; // E-W06，E-W07
+    let (power, torque) = twin_power(c, omega, [m1, m2], mr, dh);
+    Ok(TwinEval { m1, m2, mr, pm, cs, dh1: dh[0], dh2: dh[1], power, torque, iters })
+}
+
+/// 凍結した組成（モル数 `n`，燃料の蒸気 `nf`）で $h(T) = H$ を満たす温度（S-24 の手順 3 の 1）．
+pub fn frozen_temperature(rg: &RealGas, n: &[f64; NS], nf: f64, h: f64) -> Result<f64, ThermoFail> {
+    illinois(|t| h - rg.frozen_hs(n, nf, t).0, crate::thermo::T_MIN, crate::thermo::T_MAX).ok_or(ThermoFail::OutOfRange)
+}
+
+/// twin-scroll の 1 サイクルの記録（S-24 の手順 6）：スクロールごとの逆流した質量 $\int\max(-\dot m_i, 0)\,dt$ と流れた質量 $\int\max(\dot m_i, 0)\,dt$ [kg]．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TwinRecord {
+    pub rev: [f64; 2],
+    pub fwd: [f64; 2],
 }
