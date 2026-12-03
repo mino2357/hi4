@@ -120,6 +120,44 @@ pub struct TurboSetup {
     pub twin: bool,
     /// 再循環弁（S-25）：最大の面積 [m²]，開く圧力差と閉じる圧力差 [Pa]．`None` なら置かない
     pub recirc: Option<(f64, f64, f64)>,
+    /// 1 次元のスクロール（S-26）．`None` なら準定常の形（入口の容積から）
+    pub scroll: Option<Scroll>,
+}
+
+/// タービンの 1 次元のスクロール（S-26 の手順 7，8．既定は推定）：長さ [m]，入口と出口の断面積 [m²]（その間は線形），セルの数．
+/// 壁は 4 気筒の排気管と同じ（摩擦と熱伝達を入れない）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scroll {
+    pub length: f64,
+    pub a_in: f64,
+    pub a_out: f64,
+    pub n: usize,
+}
+
+impl Default for Scroll {
+    fn default() -> Self {
+        Scroll { length: 0.15, a_in: 9.6e-4, a_out: 7.0e-4, n: 8 }
+    }
+}
+
+impl Scroll {
+    /// 設定が正しいか（長さと断面積が正で有限，セルは 3 以上）．
+    pub fn valid(&self) -> bool {
+        let pos = |x: f64| x > 0.0 && x.is_finite();
+        pos(self.length) && pos(self.a_in) && pos(self.a_out) && self.n >= 3
+    }
+    /// 管の体積 [m³]（断面積が線形なので，長さ × 両端の平均）．
+    pub fn volume(&self) -> f64 {
+        self.length * 0.5 * (self.a_in + self.a_out)
+    }
+    /// 管の設定（面の断面積は線形，セルの水力直径は面の平均の断面積の円の径．摩擦と熱伝達なし）．
+    pub fn pipe(&self, gas: Gas) -> PipeConfig {
+        let n = self.n;
+        let mut c = PipeConfig::uniform(gas, n, self.length, 1.0);
+        c.area = (0..=n).map(|j| self.a_in + (self.a_out - self.a_in) * j as f64 / n as f64).collect();
+        c.diam = (0..n).map(|i| (2.0 * (c.area[i] + c.area[i + 1]) / std::f64::consts::PI).sqrt()).collect();
+        c
+    }
 }
 
 /// インタークーラ（S-23 の手順 1，2，5．既定は推定）：中心部の長さ [m]，開口の断面積 [m²]，水力直径 [m]，壁温 [K]，熱伝達と摩擦の倍率，出口のタンクの容積 [m³]．
@@ -180,6 +218,7 @@ impl Default for TurboSetup {
             intercooler: None,
             twin: false,
             recirc: None,
+            scroll: None,
         }
     }
 }
@@ -380,6 +419,12 @@ impl Inline4 {
     }
     pub const PIPE_TAIL_TURBO: usize = 10;
 
+    /// 1 次元のスクロールの管の番号（S-26．管の最後）．無ければ None．
+    pub fn scroll_pipe(&self) -> Option<usize> {
+        let t = self.turbo?;
+        t.scroll.map(|_| 12 + usize::from(t.intercooler.is_some()))
+    }
+
     fn build_turbo(&self) -> Result<System, SystemError> {
         let tc = self.turbo.expect("過給の設定");
         if self.egr.is_some() {
@@ -423,8 +468,23 @@ impl Inline4 {
         if tc.twin {
             pipes.push(mk(&self.exhaust_pipe, &Y_AIR)); // スクロール 2 の排気管（S-24 の手順 7 の 1）
         }
+        // 1 次元のスクロール（S-26 の手順 7）：入口の容積 → スクロールの管 → タービン．入口の容積をスクロールの体積だけ減らす
+        let scroll_pipe = match tc.scroll {
+            None => None,
+            Some(sc) => {
+                if tc.twin || !sc.valid() || sc.volume() >= tc.v_t3 {
+                    return Err(SystemError::Config("1 次元のスクロール：single-scroll だけ，長さと断面積は正で有限，セルは 3 以上，体積はタービンの入口の容積より小さい"));
+                }
+                let mut c = sc.pipe(Gas::air());
+                c.real = self.real.clone();
+                c.reactions = self.reactions && self.real.is_some();
+                let rho = self.density(p, t, &Y_AIR);
+                pipes.push((c, vec![Prim { rho, u: 0.0, p, y: Y_AIR }; sc.n]));
+                Some(pipes.len() - 1)
+            }
+        };
         let v = |name: &str, vol: f64, y: [f64; NY]| (VolumeConfig { name: name.into(), volume: vol, wall: None }, VolumeInit { p, t, y });
-        let v_t3 = if tc.twin { 0.5 * tc.v_t3 } else { tc.v_t3 };
+        let v_t3 = if tc.twin { 0.5 * tc.v_t3 } else { tc.v_t3 - tc.scroll.map(|sc| sc.volume()).unwrap_or(0.0) };
         let mut volumes = vec![v("サージタンク", self.surge_volume, self.y_intake), v("コンプレッサの入口", tc.v_c1, self.y_intake), v("コンプレッサの出口", tc.v_c2, self.y_intake), v("タービンの入口", v_t3, Y_AIR), v("タービンの出口", tc.v_t4, Y_AIR)];
         if let Some(ic) = tc.intercooler {
             volumes.push(v("インタークーラの出口", ic.v_out, self.y_intake));
@@ -454,6 +514,9 @@ impl Inline4 {
         }
         if let Some((_, vb)) = twin {
             links.push([Link::Junction { index: 1, phi: PI }, Link::Volume { index: vb, psi: 1.0 }]);
+        }
+        if scroll_pipe.is_some() {
+            links.push([Link::Volume { index: 3, psi: 1.0 }, Link::Turbine { index: 0 }]);
         }
         let geom = self.cylinder.geom;
         let cylinders = (0..4)

@@ -414,6 +414,7 @@ impl Pipe {
     pub fn config(&self) -> &PipeConfig {
         &self.cfg
     }
+
     pub fn end_stats(&self) -> EndStats {
         self.stats
     }
@@ -724,6 +725,12 @@ impl Pipe {
     /// 管端の方程式（S-02）を，与えた容器の値で解く（管の状態は変えない）．流束と管端の状態は管の正の向き．
     /// `gamma`，`r` は容器の凍結した比熱比と気体定数，`h` は容器の比全 enthalpy．
     pub fn end_trial(&self, left: bool, ec: &EndConfig, gamma: f64, r: f64, h: f64) -> Result<EndResult, Error> {
+        self.end_trial_gen(left, ec, gamma, r, h, &end::throat)
+    }
+
+    /// `end_trial` と同じ．絞りを通る質量の流束を `th` に替える（S-26：1 次元のスクロールの端のタービン．`end::solve_gen`）．
+    /// 返す値に，端のセルの凍結した比熱比と気体定数（`th` に渡したもの）を添える．
+    pub fn end_trial_gen<T: Fn(&Gas, &Gas, &EndConfig, f64, f64, f64, bool) -> f64>(&self, left: bool, ec: &EndConfig, gamma: f64, r: f64, h: f64, th: &T) -> Result<EndResult, Error> {
         let (i, slot) = if left { (0, 0) } else { (self.n - 1, 1) };
         // 管端の方程式に渡すのは，端のセルの値を面まで外挿した値（勾配は内側の 2 つの差を制限したもの）．正でなければセルの値
         let mut c = self.cell(i);
@@ -775,7 +782,7 @@ impl Pipe {
                 v
             }
         };
-        let r = end::solve_with(&cg, &gv, &c, ec, self.pb[slot], h_out, h, Some(ps)).map_err(|fail| Error::End { left, fail, time: self.t })?;
+        let r = end::solve_gen(&cg, &gv, &c, ec, self.pb[slot], h_out, h, Some(ps), th).map_err(|fail| Error::End { left, fail, time: self.t })?;
         if !r.flux.e.is_finite() {
             return Err(Error::End { left, fail: EndFail::Vacuum, time: self.t });
         }
@@ -791,6 +798,13 @@ impl Pipe {
             }
         }
         Ok(EndResult { flux: f, bnd, p_b: r.p_b, iters: r.iters, p_star: r.p_star, at_edge: r.at_edge })
+    }
+
+    /// 端のセルの凍結した比熱比と気体定数（Q-05．管端の方程式に渡す値）と，端のセルの温度と密度（右の端なら `left` は偽）．
+    pub fn end_gas(&self, left: bool) -> (Gas, f64, f64) {
+        let i = if left { 0 } else { self.n - 1 };
+        let c = self.cell(i);
+        (Gas { gamma: self.gam[i], r: self.rg[i], mu: self.cfg.gas.mu, pr: self.cfg.gas.pr }, self.temp[i], c.rho)
     }
 
     /// 次の段の右辺で，管端の方程式を解かずに使う流束と管端の状態（合流部．S-06）．

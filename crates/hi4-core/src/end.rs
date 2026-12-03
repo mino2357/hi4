@@ -113,14 +113,10 @@ fn boundary(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool) -> 
 
 /// E-E04〜E-E07：絞りを通る質量の流束（端へ向かう向きが正）．流出は管端のよどみ状態から，流入は容器から．
 #[inline]
-fn throat(gas: &Gas, gv: &Gas, e: &EndConfig, rho_b: f64, u_b: f64, p_b: f64, out: bool) -> f64 {
+pub fn throat(gas: &Gas, gv: &Gas, e: &EndConfig, rho_b: f64, u_b: f64, p_b: f64, out: bool) -> f64 {
     if out {
-        let g = gas.gamma;
-        let ab2 = g * p_b / rho_b;
-        let h0 = ab2 / (g - 1.0) + 0.5 * u_b * u_b;
-        let ts = h0 / gas.cp();
-        let ps = p_b * (ts * gas.r * rho_b / p_b).powf(g / (g - 1.0));
-        e.psi * ps / (gas.r * ts).sqrt() * psi_fn(g, (e.p0 / ps).min(1.0))
+        let (ps, ts) = stagnation(gas, rho_b, u_b, p_b);
+        e.psi * ps / (gas.r * ts).sqrt() * psi_fn(gas.gamma, (e.p0 / ps).min(1.0))
     } else {
         -e.psi * e.p0 / (gv.r * e.t0).sqrt() * psi_fn(gv.gamma, (p_b / e.p0).min(1.0))
     }
@@ -128,10 +124,10 @@ fn throat(gas: &Gas, gv: &Gas, e: &EndConfig, rho_b: f64, u_b: f64, p_b: f64, ou
 
 /// E-E06：質量の釣り合いの残差 $G(p_b) = \rho_b u_b - \psi\rho_t u_t$ と，丸めの目安の大きさ．
 #[inline]
-fn residual(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool) -> (f64, f64) {
+fn residual<T: Fn(&Gas, &Gas, &EndConfig, f64, f64, f64, bool) -> f64>(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, p: f64, out: bool, th: &T) -> (f64, f64) {
     let (u, rho) = boundary(gas, gv, c, e, p, out);
     let mb = rho * u;
-    let mt = throat(gas, gv, e, rho, u, p, out);
+    let mt = th(gas, gv, e, rho, u, p, out);
     (mb - mt, mb.abs() + mt.abs())
 }
 
@@ -176,6 +172,22 @@ pub fn solve(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: 
 /// `solve` と同じ．`ps` に同じ端のセルの状態で求めた `rest_pressure` の値を渡すと，求め直さない（合流部が同じ段で何度も解くとき）．
 #[allow(clippy::too_many_arguments)]
 pub fn solve_with(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: impl Fn(f64, f64) -> f64, h_in: f64, ps: Option<f64>) -> Result<EndState, EndFail> {
+    solve_gen(gas, gv, c, e, prev_pb, h_out, h_in, ps, &throat)
+}
+
+/// 管端の流出の枝のよどみの状態 $(p_0, T_0)$（端のセルの凍結した比熱比と気体定数．Q-05．`throat` の流出の枝と同じ式）．
+pub fn stagnation(gas: &Gas, rho_b: f64, u_b: f64, p_b: f64) -> (f64, f64) {
+    let g = gas.gamma;
+    let ab2 = g * p_b / rho_b;
+    let h0 = ab2 / (g - 1.0) + 0.5 * u_b * u_b;
+    let ts = h0 / gas.cp();
+    (p_b * (ts * gas.r * rho_b / p_b).powf(g / (g - 1.0)), ts)
+}
+
+/// `solve_with` と同じ．絞りを通る質量の流束（端へ向かう向きが正）を `th(gas, gv, e, ρ_b, u_b, p_b, 流出か)` に替える（S-26：タービンの直列の絞り）．
+/// 超音速の流出の枝は，`e.p0` を 0 にした `th` を，絞りが通せる流束の上限とする．
+#[allow(clippy::too_many_arguments)]
+pub fn solve_gen<T: Fn(&Gas, &Gas, &EndConfig, f64, f64, f64, bool) -> f64>(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_out: impl Fn(f64, f64) -> f64, h_in: f64, ps: Option<f64>, th: &T) -> Result<EndState, EndFail> {
     stub!();
     if !(c.rho.is_finite() && c.u.is_finite() && c.p.is_finite() && e.psi.is_finite() && e.p0.is_finite() && e.t0.is_finite() && h_in.is_finite()) {
         return Err(EndFail::Invalid);
@@ -186,7 +198,7 @@ pub fn solve_with(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_
     if e.psi > 0.0 && c.u >= ac {
         let (g, mach) = (gas.gamma, c.u / ac);
         let p2 = c.p * (1.0 + 2.0 * g / (g + 1.0) * (mach * mach - 1.0));
-        let cap = throat(gas, gv, &EndConfig { p0: 0.0, ..*e }, c.rho, c.u, c.p, true);
+        let cap = th(gas, gv, &EndConfig { p0: 0.0, ..*e }, c.rho, c.u, c.p, true);
         if c.rho * c.u <= cap && e.p0 <= p2 {
             let m = c.rho * c.u;
             let mut fy = [0.0; NY];
@@ -207,8 +219,8 @@ pub fn solve_with(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_
     } else {
         let out = ps > e.p0;
         let (mut lo, mut hi) = if out { (e.p0, ps) } else { (ps, e.p0) };
-        let (glo, _) = residual(gas, gv, c, e, lo, out);
-        let (ghi, _) = residual(gas, gv, c, e, hi, out);
+        let (glo, _) = residual(gas, gv, c, e, lo, out, th);
+        let (ghi, _) = residual(gas, gv, c, e, hi, out, th);
         if glo.is_nan() || ghi.is_nan() {
             return Err(EndFail::Invalid);
         }
@@ -227,7 +239,7 @@ pub fn solve_with(gas: &Gas, gv: &Gas, c: &Prim, e: &EndConfig, prev_pb: f64, h_
             let mut it = 0;
             loop {
                 it += 1;
-                let (gr, scale) = residual(gas, gv, c, e, p, out);
+                let (gr, scale) = residual(gas, gv, c, e, p, out, th);
                 // 止める条件：残差が流束の大きさの 1e-12 以下か，挟んだ区間が圧力の 1e-13 以下（残差の評価に冪と差があり，丸めの上界の何倍もの雑音が乗るため）．
                 // 残差が無限（流速の上限を超える試しの値）なら止めない
                 if gr.is_nan() {
