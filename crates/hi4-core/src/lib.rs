@@ -47,5 +47,5 @@ pub use system::{exhaust_mean, phi_target_update, steady_start, Dynamics, Dyno, 
 pub use fuel::{FuelControl, FuelRecord};
 pub use sensor::{AfSensor, SensorProbe, SensorRecord, SensorState};
 pub use thermo::RealGas;
-pub use turbo::{Compressor, CompressorConfig, CompressorState, Turbine, TurbineConfig, TurbineState, VolumeValve};
+pub use turbo::{Compressor, CompressorConfig, CompressorState, Recirc, ThrottleMove, Turbine, TurbineConfig, TurbineState, VolumeValve};
 pub use wall::{Friction, Heat, WallMass};
