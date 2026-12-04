@@ -292,3 +292,27 @@ pub fn solve_gen<T: Fn(&Gas, &Gas, &EndConfig, f64, f64, f64, bool) -> f64>(gas:
     }
     Ok(EndState { rho_b, u_b, p_b, flux: Flux { m, mom: m * u_b + p_b, e: m * h, y: fy }, iters, p_star: ps, at_edge })
 }
+
+/// 開いた端の音の放射（P-69．採用．式は要件 R-37 の案で，承認の前の試作．利用者の指示：聞き比べに入れる．2026-12-05）．
+/// 放射のインピーダンスを，並列の抵抗 $R_r = \kappa\rho_0 c_0$ と慣性 $L_r = \delta\rho_0 a$ で近似する（$a$ は管端の半径，$\rho_0$，$c_0$ は大気）．
+/// 管端が見る外の圧力は $p_{atm} + p_{rad}$，$p_{rad} = R_r(u_b - w)$，$L_r\,dw/dt = p_{rad}$（$u_b$ は外へ出る向きの管端の流速，$w$ は状態）．
+/// 定常の流れでは $w = u_b$ で $p_{rad} = 0$（今の開いた端と同じ）．低い周波数で端の補正 $\delta a$ と，放射の抵抗 $\rho_0 c_0 (ka)^2 \delta^2/\kappa$．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadiationEnd {
+    /// 大気（固定した容器）につないだ管端：管の番号と，左の端か
+    pub pipe: usize,
+    pub left: bool,
+    /// 端の補正の係数 $\delta$（フランジの無い端 0.6133）と，抵抗の係数 $\kappa$（既定 $4\delta^2$：低い周波数の放射の抵抗が $\rho_0 c_0 (ka)^2/4$ になる）
+    pub delta: f64,
+    pub kappa: f64,
+}
+
+impl RadiationEnd {
+    pub fn new(pipe: usize, left: bool) -> Self {
+        let delta = 0.6133;
+        RadiationEnd { pipe, left, delta, kappa: 4.0 * delta * delta }
+    }
+    pub fn valid(&self) -> bool {
+        self.delta > 0.0 && self.delta.is_finite() && self.kappa > 0.0 && self.kappa.is_finite()
+    }
+}

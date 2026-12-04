@@ -159,6 +159,8 @@ pub struct SystemParts {
     pub throttle: Option<crate::turbo::ThrottleMove>,
     /// 再循環弁（S-25．E-TH02，E-TH03）
     pub recirc: Option<crate::turbo::Recirc>,
+    /// 開いた端の音の放射（P-69．試作．`end::RadiationEnd`）
+    pub radiation: Vec<crate::end::RadiationEnd>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -362,6 +364,20 @@ pub struct System {
     throttle: Option<crate::turbo::ThrottleMove>,
     /// 再循環弁（S-25）：設定，開いているか，ステップの初めの値，開いた回数と閉じた回数とステップの初めの値
     recirc: Option<RecircRt>,
+    rads: Vec<RadRt>,
+}
+
+/// 開いた端の音の放射の状態（P-69．試作）：設定，大気の圧力，$R_r$，$L_r$，状態 $w$ とステップの初めの値と段の初めの値，右辺，前の外の圧力．
+struct RadRt {
+    c: crate::end::RadiationEnd,
+    p_atm: f64,
+    rr: f64,
+    lr: f64,
+    w: f64,
+    w_saved: f64,
+    w0: f64,
+    k: f64,
+    p_ext: f64,
 }
 
 /// 再循環弁の状態（S-25）．
@@ -461,7 +477,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc, radiation } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
@@ -730,9 +746,22 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), rads: vec![], ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         for (t, sc) in s.turbs.iter_mut().zip(scrolls) {
             t.scroll = sc;
+        }
+        // 開いた端の音の放射（P-69．試作）：大気（固定した容器）につないだ管端に 1 つずつ
+        for (k, c) in radiation.iter().enumerate() {
+            let side = if c.left { 0 } else { 1 };
+            let fixed = s.links.get(c.pipe).is_some_and(|l| matches!(l[side], Link::Fixed(_)));
+            if !(fixed && c.valid() && radiation[..k].iter().all(|o| (o.pipe, o.left) != (c.pipe, c.left))) {
+                return Err(SystemError::Config("音の放射：大気（固定した容器）につないだ管端に 1 つずつ，係数は正で有限"));
+            }
+            let p = &s.pipes[c.pipe];
+            let (ec, gamma, rg, _) = p.end_vessel(c.left);
+            let (rho0, c0) = (ec.p0 / (rg * ec.t0), (gamma * rg * ec.t0).sqrt());
+            let a = (p.end_flux_value(c.left).1 / std::f64::consts::PI).sqrt();
+            s.rads.push(RadRt { c: *c, p_atm: ec.p0, rr: c.kappa * rho0 * c0, lr: c.delta * rho0 * a, w: 0.0, w_saved: 0.0, w0: 0.0, k: 0.0, p_ext: ec.p0 });
         }
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
@@ -893,6 +922,94 @@ impl System {
     pub fn egr_series(&self) -> impl Iterator<Item = &EgrRecord> {
         self.egr_series.iter()
     }
+    /// 開いた端の音の放射（P-69．試作）：$p_{ext} = p_{atm} + R_r(u_b(p_{ext}) - w)$ を $p_{ext}$ について解く（$u_b$ は外へ出る向き．
+    /// $p_{ext}$ が上がると $u_b$ は下がるので，残差は単調に減り，根は 1 つ）．Newton の見当で挟んでから Illinois 法．解いた管端の解を管に渡し，$w$ の右辺を作る．
+    fn radiation_solve(&mut self) -> Result<(), (usize, Error)> {
+        for i in 0..self.rads.len() {
+            let rt = &self.rads[i];
+            let (pi, left) = (rt.c.pipe, rt.c.left);
+            let pipe = &self.pipes[pi];
+            let (ec, gamma, rg, h) = pipe.end_vessel(left);
+            let (p_atm, rr, w) = (rt.p_atm, rt.rr, rt.w);
+            let eval = |p: f64| -> Result<(crate::pipe::EndResult, f64), (usize, Error)> {
+                let r = pipe.end_trial(left, &EndConfig { p0: p, ..ec }, gamma, rg, h).map_err(|e| (pi, e))?;
+                let u = if left { -r.bnd.u } else { r.bnd.u };
+                Ok((r, p_atm + rr * (u - w) - p))
+            };
+            let tol = 1e-11 * p_atm;
+            let (mut best, g0) = eval(rt.p_ext)?;
+            let mut p_sol = rt.p_ext;
+            if g0.abs() > tol {
+                // 残差は p について減る：g > 0 なら根は上，g < 0 なら下．傾きの見当 −(1 + κ) で 1 歩，足りなければ倍にして挟む
+                let (mut p1, mut g1) = (rt.p_ext, g0);
+                let mut step = g0 / (1.0 + rt.c.kappa);
+                let mut bracket = None;
+                let mut done = false;
+                for _ in 0..60 {
+                    let p2 = (p1 + step).max(0.05 * p_atm);
+                    let (r2, g2) = eval(p2)?;
+                    if g2.abs() <= tol {
+                        best = r2;
+                        p_sol = p2;
+                        done = true;
+                        break;
+                    }
+                    if (g2 > 0.0) != (g1 > 0.0) {
+                        // (圧力の低い側，その残差 > 0，高い側，その残差 < 0)
+                        bracket = Some(if g1 > 0.0 { (p1, g1, p2, g2) } else { (p2, g2, p1, g1) });
+                        break;
+                    }
+                    p1 = p2;
+                    g1 = g2;
+                    step *= 2.0;
+                }
+                match bracket {
+                    Some((mut plo, mut glo, mut phi, mut ghi)) => {
+                        // Illinois 法
+                        let mut side = 0i32;
+                        for _ in 0..100 {
+                            let x = (plo * ghi - phi * glo) / (ghi - glo);
+                            let x = if x > plo && x < phi { x } else { 0.5 * (plo + phi) };
+                            let (rx, gx) = eval(x)?;
+                            best = rx;
+                            p_sol = x;
+                            if gx.abs() <= tol || phi - plo <= 1e-14 * phi {
+                                break;
+                            }
+                            if gx > 0.0 {
+                                plo = x;
+                                glo = gx;
+                                if side == 1 {
+                                    ghi *= 0.5;
+                                }
+                                side = 1;
+                            } else {
+                                phi = x;
+                                ghi = gx;
+                                if side == -1 {
+                                    glo *= 0.5;
+                                }
+                                side = -1;
+                            }
+                        }
+                    }
+                    None if done => {}
+                    None => return Err((pi, Error::Config("音の放射：外の圧力が求まらない"))),
+                }
+            }
+            let rt = &mut self.rads[i];
+            rt.p_ext = p_sol;
+            rt.k = (p_sol - rt.p_atm) / rt.lr;
+            self.pipes[pi].set_end_override(left, best);
+        }
+        Ok(())
+    }
+
+    /// 音の放射の状態（P-69．試作）：$w$ [m/s] と $p_{rad} = p_{ext} - p_{atm}$ [Pa]．
+    pub fn radiation_state(&self, i: usize) -> (f64, f64) {
+        (self.rads[i].w, self.rads[i].p_ext - self.rads[i].p_atm)
+    }
+
     /// 管 `pipe` の端（`left` が真なら左）のつなぎ先．無い管なら None（S-28：音源の端の確かめ）．
     pub fn end_link(&self, pipe: usize, left: bool) -> Option<Link> {
         self.links.get(pipe).map(|l| l[if left { 0 } else { 1 }])
@@ -1070,6 +1187,9 @@ impl System {
         }
         self.qwall = self.qwall0;
         self.produced = self.produced0;
+        for r in self.rads.iter_mut() {
+            r.w = r.w_saved;
+        }
         self.rot = self.rot_saved;
         self.rot_acc = self.rot_acc0;
         self.ex_acc = self.ex_acc0;
@@ -1136,6 +1256,10 @@ impl System {
         }
         self.qwall0 = self.qwall;
         self.produced0 = self.produced;
+        for r in self.rads.iter_mut() {
+            r.w_saved = r.w;
+            r.w0 = r.w;
+        }
         for c in self.cyls.iter_mut() {
             c.saved = c.q;
             c.saved_st = c.st;
@@ -1366,6 +1490,10 @@ impl System {
                     return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
                 }
             }
+            // 開いた端の音の放射（P-69．試作）：外の圧力を解き，管端の解を管に渡す
+            if let Err((pipe, error)) = self.radiation_solve() {
+                return Err(self.abort_all(SystemError::Pipe { pipe, error }));
+            }
             // 合流部を解き，枝の管端の解を管に渡す（S-06）
             for jn in 0..self.juncs.len() {
                 if let Err(error) = self.juncs[jn].solve(&mut self.pipes, &self.gas, &self.real) {
@@ -1485,6 +1613,10 @@ impl System {
             // コンプレッサの流量も同じ係数で（E-C05．S-20 の手順 5）
             for c in self.comps.iter_mut() {
                 c.mdot = a * c.m0 + b * (c.mdot + dt * c.k);
+            }
+            // 音の放射の状態も同じ係数で（P-69．試作）
+            for r in self.rads.iter_mut() {
+                r.w = a * r.w0 + b * (r.w + dt * r.k);
             }
             // 過給機の軸も同じ係数で（E-S01）．負になったら 0（逆に回らない拘束．回数を記録する．S-22 の手順 1 の 4）
             for sh in self.shafts.iter_mut() {

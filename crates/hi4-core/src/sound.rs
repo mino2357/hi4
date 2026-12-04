@@ -199,6 +199,17 @@ impl SoundTrack {
         Ok(self.pressure_each(&nodes, tau, h)?.iter().sum())
     }
 
+    /// 繰り返さない区間の音圧（測ること：回転数が変わる運転の音）：聞く位置の時刻 `tau0` から，間隔 $1/f_s$ で `n` 個の $p'$ [Pa]（E-SN01．
+    /// 差分の幅も $1/f_s$．入れた音源の和）．記録の範囲の外は誤り．
+    pub fn render_span(&self, tau0: f64, n: usize, fs: f64) -> Result<Vec<f64>, SoundError> {
+        if !(fs > 0.0 && fs.is_finite()) {
+            return Err(SoundError::Config("標本化周波数は正で有限"));
+        }
+        let h = 1.0 / fs;
+        let nodes = self.nodes(h);
+        (0..n).map(|i| Ok(self.pressure_each(&nodes, tau0 + i as f64 * h, h)?.iter().sum())).collect()
+    }
+
     /// 1 サイクルの再生の波形（S-28 の手順 3〜5）：サイクルの初め `t_a`（音源の時刻），長さ `period`，標本化周波数 `fs`，フルスケール `p_fs`．
     /// $N = \lfloor f_s T\rceil$ とし，$T$ をちょうど $N$ 等分して，聞く位置の時刻 $\tau_n = t_a + r_{max}/c_0 + nT/N$ で求める．
     pub fn render(&self, t_a: f64, period: f64, fs: f64, p_fs: f64) -> Result<SoundCycle, SoundError> {

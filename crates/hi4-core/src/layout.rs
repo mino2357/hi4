@@ -301,10 +301,16 @@ impl Inline4 {
     /// 系を組む．管の番号：0 吸気管，1〜4 ランナ（気筒 1〜4），5〜8 排気の枝管，9 排気管．容積 0 はサージタンク，合流部 0 は排気の合流部．
     /// EGR の経路があれば，9 は合流部から取り出しの容積（容積 1）まで，10 は取り出しの容積から大気，11 は EGR の管（取り出しの容積からサージタンク）．
     pub fn build(&self) -> Result<System, SystemError> {
+        System::build(self.parts()?)
+    }
+
+    /// 系の部品の一覧（`build` が組む前の形．NA は `na_parts`，過給は `turbo_parts`）．
+    pub fn parts(&self) -> Result<SystemParts, SystemError> {
         if self.turbo.is_some() {
-            return self.build_turbo();
+            self.turbo_parts()
+        } else {
+            self.na_parts()
         }
-        System::build(self.na_parts()?)
     }
 
     /// NA の系の部品の一覧（`build` が組む前の形．管と容積の番号は `build` の説明のとおり）．組む前に部品を足したり替えたりするとき
@@ -446,8 +452,11 @@ impl Inline4 {
         t.scroll.map(|_| 12 + usize::from(t.intercooler.is_some()))
     }
 
-    fn build_turbo(&self) -> Result<System, SystemError> {
-        let tc = self.turbo.expect("過給の設定");
+    /// 過給の系の部品の一覧（`build` が組む前の形．管と容積の番号は `PIPE_AIR` の説明のとおり）．NA の系では誤り．
+    pub fn turbo_parts(&self) -> Result<SystemParts, SystemError> {
+        let Some(tc) = self.turbo else {
+            return Err(SystemError::Config("turbo_parts は過給の系だけ"));
+        };
         if self.egr.is_some() {
             return Err(SystemError::Config("過給と外部 EGR はこの段階では組み合わせない（S-22）"));
         }
@@ -574,7 +583,7 @@ impl Inline4 {
         if tc.recirc.is_some() {
             valves.push(crate::turbo::VolumeValve { a: 2, b: 1, area: 0.0 });
         }
-        System::build(SystemParts {
+        Ok(SystemParts {
             pipes,
             volumes,
             junctions: if tc.twin { vec![JunctionConfig::new("排気の合流部 A（気筒 1・4）"), JunctionConfig::new("排気の合流部 B（気筒 2・3）")] } else { vec![JunctionConfig::new("排気の合流部")] },

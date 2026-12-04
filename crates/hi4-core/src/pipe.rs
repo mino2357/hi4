@@ -863,6 +863,12 @@ impl Pipe {
         Ok(EndResult { flux: f, bnd, p_b: r.p_b, iters: r.iters, p_star: r.p_star, at_edge: r.at_edge })
     }
 
+    /// 管端の容器の設定と，その凍結した比熱比，気体定数，比全 enthalpy（管が持っている値．固定した容器なら作ったときの値）．
+    pub fn end_vessel(&self, left: bool) -> (EndConfig, f64, f64, f64) {
+        let v = self.vessel[if left { 0 } else { 1 }];
+        (if left { self.cfg.left } else { self.cfg.right }, v.gas.gamma, v.gas.r, v.h)
+    }
+
     /// 端のセルの凍結した比熱比と気体定数（Q-05．管端の方程式に渡す値）と，端のセルの温度と密度（右の端なら `left` は偽）．
     pub fn end_gas(&self, left: bool) -> (Gas, f64, f64) {
         let i = if left { 0 } else { self.n - 1 };
