@@ -65,9 +65,13 @@ fn k120_e_u02_substrate_time_constant() {
 /// 前線（担体の温度 450 K）が長さの 0.3 から 0.7 を進む間の平均の速さと，基準 $\dot m_{in} c_p/(C' + \rho_h c_p \varepsilon_{OFA} A_{front})$ を返す
 /// （前後の釣り合いから：$\dot m_{in}$ は入口の流量，$\rho_h$ は高温の側（入口のセル）の気体の密度．定圧では気体の内部エネルギー $\rho c_v T$ が前線の前後で同じ）．
 fn front_speed(n: usize, kh: f64) -> (f64, f64) {
+    front_speed_dp(n, kh, 150.0)
+}
+
+fn front_speed_dp(n: usize, kh: f64, dp: f64) -> (f64, f64) {
     let g = air();
     let mut cfg = mono_pipe(n, kh, 300.0, 1.0 / SCALE, 0.0, 0.0);
-    cfg.left = EndConfig { psi: 1.0, p0: P_ATM + 150.0, t0: 600.0, y0: y_air() };
+    cfg.left = EndConfig { psi: 1.0, p0: P_ATM + dp, t0: 600.0, y0: y_air() };
     cfg.right = EndConfig { psi: 1.0, p0: P_ATM, t0: 300.0, y0: y_air() };
     let init = vec![Prim { rho: P_ATM / (g.r * 300.0), u: 0.0, p: P_ATM, y: y_air() }; n];
     let mut p = Pipe::new(cfg, &init).unwrap();
@@ -113,11 +117,11 @@ fn front_speed(n: usize, kh: f64) -> (f64, f64) {
     }
 }
 
-/// K-121 の判定：熱伝達を強くして（$k_h$ = 16．担体と気体がほぼ局所の熱平衡），格子の列 `grids` で前線の速さの差が次数 1 以上で 0 へ．
-/// `record` なら，既定の熱伝達（$k_h$ = 1，40 セル）の差も記録する（熱の非平衡で前線が広がり，中間の温度の点が平衡の速さより約 1 % 速く進む．格子によらない）．
-fn k121_judge(name: &str, grids: [usize; 3], record: bool) {
+/// K-121 の判定：熱伝達の倍率 `kh` と差圧 `dp` で，担体と気体をほぼ局所の熱平衡にし，格子の列 `grids` で前線の速さの差が次数 1 以上で 0 へ．
+/// `record` なら，既定の熱伝達（$k_h$ = 1，差圧 150 Pa，40 セル）の差も記録する（熱の非平衡で前線が広がり，中間の温度の点が平衡の速さより約 1 % 速く進む．格子によらない）．
+fn k121_judge(name: &str, grids: [usize; 3], kh: f64, dp: f64, record: bool) {
     let (r, r1): (Vec<_>, _) = std::thread::scope(|sc| {
-        let h: Vec<_> = grids.map(|n| sc.spawn(move || front_speed(n, 16.0))).into_iter().collect();
+        let h: Vec<_> = grids.map(|n| sc.spawn(move || front_speed_dp(n, kh, dp))).into_iter().collect();
         let h1 = record.then(|| sc.spawn(|| front_speed(40, 1.0)));
         (h.into_iter().map(|h| h.join().unwrap()).collect(), h1.map(|h| h.join().unwrap()))
     });
@@ -125,19 +129,21 @@ fn k121_judge(name: &str, grids: [usize; 3], record: bool) {
         println!("{name} k_h 1（記録）：中間の温度の点の速さ / 平衡の速さ − 1 = {:+.3e}", r1.0 / r1.1 - 1.0);
     }
     let e = [0, 1, 2].map(|k| (r[k].0 - r[k].1).abs() / r[k].1);
-    judge_b(&format!("{name} 前線の速さ（k_h 16）"), e, 1.0, 1e-6);
+    judge_b(&format!("{name} 前線の速さ（k_h {kh}，差圧 {dp} Pa）"), e, 1.0, 1e-6);
 }
 
-/// K-121（判定 B）：温度の前線の進む速さが，気体と担体の熱容量の比から決まる値に収束する（格子 20，40，80 セル）．
+/// K-121（判定 B）：温度の前線の進む速さが，気体と担体の熱容量の比から決まる値に収束する．
+/// 普段の verify は速い条件：差圧 600 Pa（流量 4 倍．前線が 4 倍速く進む），熱伝達の倍率 64（熱交換の長さを $k_h$ 16，差圧 150 Pa と同じにする），格子 20，40，80 セル
+/// （20 と 40 の間は漸近の手前．判定に使う 40 と 80 の間の次数 1.48）．
 #[test]
 fn k121_e_u02_e_p03_front_speed() {
-    k121_judge("K-121", [20, 40, 80], false);
+    k121_judge("K-121", [20, 40, 80], 64.0, 600.0, false);
 }
 
-/// K-121 の重い条件（`npm run verify:long`）：格子 40，80，160 セル．
+/// K-121 の重い条件（`npm run verify:long`）：差圧 150 Pa，熱伝達の倍率 16，格子 40，80，160 セル．既定の熱伝達の差も記録する．
 #[test]
 fn long_k121_e_u02_e_p03_front_speed() {
-    k121_judge("long K-121", [40, 80, 160], true);
+    k121_judge("long K-121", [40, 80, 160], 16.0, 150.0, true);
 }
 
 /// 当量比 1 の既燃ガス．
@@ -352,3 +358,4 @@ fn measure_front_and_speed() {
         log_line("front.txt", &format!("担体の熱容量 {with}：1 ステップ {:.3} µs（40 セル）", t0.elapsed().as_secs_f64() / 20000.0 * 1e6));
     }
 }
+

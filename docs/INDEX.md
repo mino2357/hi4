@@ -204,7 +204,7 @@
 | S-24 | 段階 5e：twin-scroll | 承認（2026-12-03） | R-29 | S-21 | `spec/S-24.md`（4063） | 21737 |
 | S-25 | 段階 5f：スロットルを急に閉じた過渡と再循環弁 | 承認（2026-12-03） | R-30 | S-22 | `spec/S-25.md`（2975） | 24656 |
 | S-26 | 段階 5g：スクロールを 1 次元の管にしたタービン（脈動する流れでの準定常からのずれ） | 承認（2026-12-03） | R-31 | S-21 | `spec/S-26.md`（5092） | 22082 |
-| S-27 | 段階 6a：触媒の担体の暖機と熱容量 | 承認（2026-12-03） | R-32 | S-07 | `spec/S-27.md`（5463） | 10322 |
+| S-27 | 段階 6a：触媒の担体の暖機と熱容量 | 承認（2026-12-04） | R-32 | S-07 | `spec/S-27.md`（5891） | 10750 |
 
 ## 7. そのほかのファイル
 
@@ -235,7 +235,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 10720 |
+| `docs/changes/2026-11-29-handover.md` | 10968 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -273,4 +273,4 @@
 | `docs/changes/2026-12-03-impl-stage5f.md` | 2028 |
 | `docs/changes/2026-12-03-impl-stage5g.md` | 5270 |
 | `docs/changes/2026-12-03-test-time-2.md` | 3259 |
-| `docs/changes/2026-12-04-impl-stage6a.md` | 3493 |
+| `docs/changes/2026-12-04-impl-stage6a.md` | 4418 |
