@@ -304,6 +304,15 @@ impl Inline4 {
         if self.turbo.is_some() {
             return self.build_turbo();
         }
+        System::build(self.na_parts()?)
+    }
+
+    /// NA の系の部品の一覧（`build` が組む前の形．管と容積の番号は `build` の説明のとおり）．組む前に部品を足したり替えたりするとき
+    /// （測ること：消音器の容積と尾管を足す，管に壁の熱を入れる）に使う．過給の系では誤り．
+    pub fn na_parts(&self) -> Result<SystemParts, SystemError> {
+        if self.turbo.is_some() {
+            return Err(SystemError::Config("na_parts は NA の系だけ"));
+        }
         let off = firing_offsets(self.order).ok_or(SystemError::Config("点火の順序は 1〜4 の並べ替え"))?;
         let (p, t) = (self.p_atm, self.t_atm);
         let mk = |duct: &Duct, y: &[f64; NY]| -> (PipeConfig, Vec<Prim>) {
@@ -385,7 +394,7 @@ impl Inline4 {
         en.theta0 = self.theta0;
         en.dtheta_max = self.dtheta_max;
         en.dynamics = self.dynamics;
-        System::build(SystemParts {
+        Ok(SystemParts {
             pipes,
             volumes,
             junctions: vec![JunctionConfig::new("排気の合流部")],
@@ -418,6 +427,18 @@ impl Inline4 {
         t.twin.then(|| if t.intercooler.is_some() { (13, 6) } else { (12, 5) })
     }
     pub const PIPE_TAIL_TURBO: usize = 10;
+
+    /// 音源の管端（S-28 の手順 6）：尾管の出口（管の番号，左の端か）と吸気口．NA の系は排気管の右の端と吸気管の左の端，
+    /// 過給の系は尾管（`PIPE_TAIL_TURBO`）の右の端と吸気の入口の管（`PIPE_AIR`）の左の端．大気の端を閉じた系では None．
+    pub fn sound_ends(&self) -> Option<[(usize, bool); 2]> {
+        if self.closed_ends {
+            return None;
+        }
+        Some(match self.turbo {
+            Some(_) => [(Self::PIPE_TAIL_TURBO, false), (Self::PIPE_AIR, true)],
+            None => [(if self.egr.is_some() { 10 } else { 9 }, false), (0, true)],
+        })
+    }
 
     /// 1 次元のスクロールの管の番号（S-26．管の最後）．無ければ None．
     pub fn scroll_pipe(&self) -> Option<usize> {
