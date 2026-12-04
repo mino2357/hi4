@@ -479,8 +479,8 @@ fn blip(c: BlipCase) -> (Vec<f64>, Series3, Series3) {
     let rpm_of = |s: &System| s.omega() * 30.0 / pi;
     let mut e = hi4_wasm::inline4_default(900.0, false);
     e.dx = c.dx;
-    e.intake_psi = 0.06;
-    e.dynamics = Some(Dynamics::new(Dyno::speed(900.0)));
+    e.intake_psi = 0.03;
+    e.dynamics = Some(Dynamics::new(Dyno::Fixed));
     if c.turbo {
         e.turbo = Some(TurboSetup { recirc: Some((3.0e-4, 30e3, 10e3)), ..TurboSetup::default() });
     }
@@ -513,18 +513,28 @@ fn blip(c: BlipCase) -> (Vec<f64>, Series3, Series3) {
             s.set_fixed(0, true, EndConfig { psi, p0: e.p_atm, t0: e.t_atm, y0: y_in }).unwrap();
         }
     };
-    // アイドルの調整（記録しない）：14 サイクル．動力計がした仕事（機関が余らせた仕事）が正なら絞る
+    // アイドルの調整（記録しない）：回転数を 900 rpm に固定して，サイクルごとの軸の仕事（E-A17．図示仕事 − 摩擦）が 0 になる開口の比を探す．
+    // 軸の仕事が正（機関が余らせている）なら絞る．サージタンクが満ちるのに数サイクルかかるので，ゆるいゲインで 18 サイクル
+    let cyl_log = |s: &System| {
+        (0..4)
+            .map(|n| match s.cylinder(n).last_cycle() {
+                Some(r) => format!("{:.0}{}", r.imep / 1e3, if r.misfire { "×" } else { "" }),
+                None => "-".into(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut psi_idle = e.intake_psi;
     let period = 4.0 * pi / (900.0 * pi / 30.0);
     // `HI4_SMOKE` があれば，調整を飛ばして 0.03 s だけ回す（組めて最初の数ステップが走るかの確かめ）
     let smoke = std::env::var("HI4_SMOKE").is_ok();
-    for k in 0..if smoke { 0 } else { 14 } {
-        let w0 = s.rotation_totals()[3];
+    for k in 0..if smoke { 0 } else { 18 } {
+        let w0 = s.rotation_totals()[4];
         s.step(period).unwrap();
-        let dw = s.rotation_totals()[3] - w0;
-        psi_idle = (psi_idle * (-0.5 * dw / 80.0).exp().clamp(0.75, 1.3)).clamp(0.005, 0.5);
+        let dw = s.rotation_totals()[4] - w0;
+        psi_idle = (psi_idle * (-0.3 * dw / 60.0).exp().clamp(0.8, 1.25)).clamp(0.008, 0.3);
         set_throttle(&mut s, psi_idle);
-        log_line("blip.txt", &format!("{}（{:.0} s）：アイドルの調整 {k}：{:.0} rpm，動力計の仕事 {dw:+.1} J，開口の比 {psi_idle:.4}", c.name, t0.elapsed().as_secs_f64(), rpm_of(&s)));
+        log_line("blip.txt", &format!("{}（{:.0} s）：アイドルの調整 {k}：軸の仕事 {dw:+.1} J，開口の比 {psi_idle:.4}，サージタンク {:.1} kPa，IMEP [{}] kPa", c.name, t0.elapsed().as_secs_f64(), s.volume_state(0).p / 1e3, cyl_log(&s)));
     }
     s.set_dyno(Dyno::Torque(0.0));
     let t_a = s.time();
@@ -550,7 +560,11 @@ fn blip(c: BlipCase) -> (Vec<f64>, Series3, Series3) {
             Some(tc) => 1.0 + (psi_idle - 1.0) * smooth((t - tc) / t_ramp),
         };
         set_throttle(&mut s, psi);
-        s.step_once(f64::INFINITY).unwrap();
+        if let Err(err) = s.step_once(f64::INFINITY) {
+            // 止まったら，そこまでの音を書く（原因を調べるための記録を残す）
+            log_line("blip.txt", &format!("{}：t {t:.4} s で止まった：{err:?}．{:.0} rpm，開口の比 {psi:.3}，サージタンク {:.1} kPa，IMEP [{}] kPa", c.name, rpm_of(&s), s.volume_state(0).p / 1e3, cyl_log(&s)));
+            break;
+        }
         tr.record(&s);
         if c.turbo && t >= next_tc {
             tc.push((s.time() - t_a, s.shaft_state(0).0, s.compressor_state(0).mdot));
@@ -558,13 +572,13 @@ fn blip(c: BlipCase) -> (Vec<f64>, Series3, Series3) {
         }
         if t >= next {
             trace.push((t, rpm_of(&s), psi));
-            if (next * 10.0).round() as i64 % 5 == 0 {
-                log_line("blip.txt", &format!("{}（{:.0} s）：t {t:.2} s，{:.0} rpm，開口の比 {psi:.3}", c.name, t0.elapsed().as_secs_f64(), rpm_of(&s)));
+            if (next * 50.0).round() as i64 % 5 == 0 {
+                log_line("blip.txt", &format!("{}（{:.0} s）：t {t:.2} s，{:.0} rpm，開口の比 {psi:.3}，サージタンク {:.1} kPa，IMEP [{}] kPa", c.name, t0.elapsed().as_secs_f64(), rpm_of(&s), s.volume_state(0).p / 1e3, cyl_log(&s)));
             }
             next += 0.02;
         }
     }
-    let n = ((s.time() - t_a - 0.02 - (r_max - 2.0) / c0) * 48e3) as usize;
+    let n = (((s.time() - t_a - 0.02 - (r_max - 2.0) / c0) * 48e3).max(0.0)) as usize;
     let p = tr.render_span(t_a + r_max / c0 + 2.0 / 48e3, n, 48e3).unwrap();
     (p, trace, tc)
 }
