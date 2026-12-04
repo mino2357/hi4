@@ -1,4 +1,4 @@
-//! 壁面の摩擦と熱伝達と壁温（`docs/model/eq-wall.md` の E-F01〜E-F05，E-U00，E-U01）．
+//! 壁面の摩擦と熱伝達と壁温（`docs/model/eq-wall.md` の E-F01〜E-F05，E-U00，E-U01，E-U02）．
 
 use crate::gas::Gas;
 
@@ -29,6 +29,44 @@ pub struct WallMass {
 pub fn wall_rate(c_w: f64, q_gas: f64, h_e: f64, a_e: f64, t_amb: f64, tw: f64) -> f64 {
     stub!();
     (-q_gas - h_e * a_e * (tw - t_amb)) / c_w // E-U01
+}
+
+/// 触媒の担体の熱容量の設定（E-U02．S-27 の手順 1，2，7）．担体の管（`PipeConfig::monolith`）にだけ付ける．
+/// `rho_s` と `k_s` は担体の材料の値（空隙を含まない）．開口率 $(1 - \varepsilon_{OFA})$ は管がセルごとの量を作るときに 1 回だけ掛ける（利用者の指摘）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonoMass {
+    /// 前面の断面積 $A_{front}$ [m²] と開口率 $\varepsilon_{OFA}$（管の断面積は $\varepsilon_{OFA} A_{front}$）
+    pub a_front: f64,
+    pub ofa: f64,
+    /// 材料の密度 [kg/m³]，比熱 [J/(kg·K)]，熱伝導率 [W/(m·K)]
+    pub rho_s: f64,
+    pub c_s: f64,
+    pub k_s: f64,
+    /// 外側の熱伝達率 $h_e$ [W/(m²·K)] と周りの温度 $T_{amb}$ [K]
+    pub h_e: f64,
+    pub t_amb: f64,
+}
+
+impl MonoMass {
+    /// 既定（推定．400 cpsi，壁 4 mil の cordierite，前面の径 105 mm．S-27 の手順 7）：かさ密度 $\rho_s(1 - \varepsilon_{OFA})$ = 420 kg/m³．
+    pub fn new(a_front: f64) -> Self {
+        let ofa = 0.76;
+        MonoMass { a_front, ofa, rho_s: 420.0 / (1.0 - ofa), c_s: 1000.0, k_s: 1.0, h_e: 5.0, t_amb: 300.0 }
+    }
+    /// 設定が正しいか．
+    pub fn valid(&self) -> bool {
+        let pos = |x: f64| x > 0.0 && x.is_finite();
+        let nonneg = |x: f64| x >= 0.0 && x.is_finite();
+        pos(self.a_front) && self.ofa > 0.0 && self.ofa < 1.0 && pos(self.rho_s) && pos(self.c_s) && nonneg(self.k_s) && nonneg(self.h_e) && pos(self.t_amb)
+    }
+}
+
+/// E-U02：担体の温度の変化の速さ $dT_{w,i}/dt$．`q_gas` は担体から気体へ入る熱 [W]（E-P03 の熱の項と同じ数），`cond` は隣のセルから軸方向に入る熱の和
+/// $G_{s,i+1/2}(T_{i+1} - T_i) - G_{s,i-1/2}(T_i - T_{i-1})$ [W]，`c` は担体の熱容量 [J/K]．
+#[inline]
+pub fn mono_rate(c: f64, q_gas: f64, cond: f64, h_e: f64, a_e: f64, t_amb: f64, tw: f64) -> f64 {
+    stub!();
+    (-q_gas + cond - h_e * a_e * (tw - t_amb)) / c // E-U02
 }
 
 /// 壁の熱の設定（E-U00：壁温は一定．`PipeConfig::wall_mass` があれば `tw` は初めの壁温）．
