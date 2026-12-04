@@ -289,7 +289,15 @@ fn bands(p: &[f64], period: f64) -> ([f64; 5], Vec<(f64, f64)>) {
 #[ignore]
 fn measure_sound_bass() {
     // （名前，回転数，消音器 0/1/2，不等長）
-    let cases = [("a3000", 3000.0, 0u8, false), ("d3000", 3000.0, 1, true), ("e3000_two_stage", 3000.0, 2, true), ("a1500", 1500.0, 0, false), ("e1500_two_stage", 1500.0, 2, true)];
+    let cases = [
+        ("a3000", 3000.0, 0u8, false),
+        ("b3000", 3000.0, 1, false),
+        ("c3000", 3000.0, 0, true),
+        ("d3000", 3000.0, 1, true),
+        ("e3000_two_stage", 3000.0, 2, true),
+        ("a1500", 1500.0, 0, false),
+        ("e1500_two_stage", 1500.0, 2, true),
+    ];
     let res: Vec<_> = std::thread::scope(|sc| {
         let hs: Vec<_> = cases
             .iter()
@@ -297,14 +305,17 @@ fn measure_sound_bass() {
                 sc.spawn(move || {
                     let t0 = std::time::Instant::now();
                     let (mut tr, t_a, period) = na_variant(rpm, 14, muffler, unequal);
+                    let all = tr.render(t_a, period, 48e3, 20.0).unwrap();
                     tr.sources[1].on = false;
                     let ex = tr.render(t_a, period, 48e3, 20.0).unwrap();
                     let (e, top) = bands(&ex.p, period);
                     log_line(
                         "bass.txt",
                         &format!(
-                            "{name}（{:.0} s）：排気 {:.1} dB，音圧の最大 {:.1} Pa，継ぎ目 {:.1e}；エネルギーの割合 80 Hz 未満 {:.4}，80〜150 Hz {:.4}，150〜500 Hz {:.4}，500〜1000 Hz {:.4}，1 kHz 以上 {:.4}；大きい成分 {}",
+                            "{name}（{:.0} s）：和 {:.1} dB，吸気 {:.1} dB，排気 {:.1} dB，音圧の最大 {:.1} Pa，継ぎ目 {:.1e}；エネルギーの割合 80 Hz 未満 {:.4}，80〜150 Hz {:.4}，150〜500 Hz {:.4}，500〜1000 Hz {:.4}，1 kHz 以上 {:.4}；大きい成分 {}",
                             t0.elapsed().as_secs_f64(),
+                            all.lp.unwrap_or(f64::NAN),
+                            all.lp_each[1].unwrap_or(f64::NAN),
                             ex.lp.unwrap_or(f64::NAN),
                             ex.peak,
                             ex.seam,
@@ -316,7 +327,7 @@ fn measure_sound_bass() {
                             top.iter().map(|(f, l)| format!("{f:.0} Hz {l:.1} dB")).collect::<Vec<_>>().join("，")
                         ),
                     );
-                    (name, ex)
+                    (name, all)
                 })
             })
             .collect();
@@ -325,9 +336,10 @@ fn measure_sound_bass() {
     if let Ok(dir) = std::env::var("HI4_OUT") {
         let pfs = 1.05 * res.iter().map(|r| r.1.peak).fold(1e-9, f64::max);
         log_line("bass.txt", &format!("聞く用の WAV のフルスケール（全部の形に共通）：{pfs:.2} Pa"));
-        for (name, ex) in &res {
-            let (s, _) = hi4_core::sound::clip(&ex.p, pfs);
-            write_wav(&format!("{dir}/{name}_ex.wav"), &s, ex.fs, 4.0);
+        // 聞く用は，聞く位置の音圧そのもの（排気と吸気の和）
+        for (name, all) in &res {
+            let (s, _) = hi4_core::sound::clip(&all.p, pfs);
+            write_wav(&format!("{dir}/{name}_all.wav"), &s, all.fs, 4.0);
         }
     }
 }
