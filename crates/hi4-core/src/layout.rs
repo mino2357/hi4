@@ -304,6 +304,15 @@ impl Inline4 {
         if self.turbo.is_some() {
             return self.build_turbo();
         }
+        System::build(self.na_parts()?)
+    }
+
+    /// NA の系の部品の一覧（`build` が組む前の形．管と容積の番号は `build` の説明のとおり）．組む前に部品を足したり替えたりするとき
+    /// （測ること：消音器の容積と尾管を足す，管に壁の熱を入れる）に使う．過給の系では誤り．
+    pub fn na_parts(&self) -> Result<SystemParts, SystemError> {
+        if self.turbo.is_some() {
+            return Err(SystemError::Config("na_parts は NA の系だけ"));
+        }
         let off = firing_offsets(self.order).ok_or(SystemError::Config("点火の順序は 1〜4 の並べ替え"))?;
         let (p, t) = (self.p_atm, self.t_atm);
         let mk = |duct: &Duct, y: &[f64; NY]| -> (PipeConfig, Vec<Prim>) {
@@ -385,7 +394,7 @@ impl Inline4 {
         en.theta0 = self.theta0;
         en.dtheta_max = self.dtheta_max;
         en.dynamics = self.dynamics;
-        System::build(SystemParts {
+        Ok(SystemParts {
             pipes,
             volumes,
             junctions: vec![JunctionConfig::new("排気の合流部")],
