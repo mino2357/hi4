@@ -22,6 +22,7 @@ pub mod operating;
 pub mod pipe;
 pub mod fuel;
 pub mod sensor;
+pub mod sound;
 pub mod system;
 pub mod thermo;
 pub mod turbo;

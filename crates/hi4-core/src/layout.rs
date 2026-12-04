@@ -419,6 +419,18 @@ impl Inline4 {
     }
     pub const PIPE_TAIL_TURBO: usize = 10;
 
+    /// 音源の管端（S-28 の手順 6）：尾管の出口（管の番号，左の端か）と吸気口．NA の系は排気管の右の端と吸気管の左の端，
+    /// 過給の系は尾管（`PIPE_TAIL_TURBO`）の右の端と吸気の入口の管（`PIPE_AIR`）の左の端．大気の端を閉じた系では None．
+    pub fn sound_ends(&self) -> Option<[(usize, bool); 2]> {
+        if self.closed_ends {
+            return None;
+        }
+        Some(match self.turbo {
+            Some(_) => [(Self::PIPE_TAIL_TURBO, false), (Self::PIPE_AIR, true)],
+            None => [(if self.egr.is_some() { 10 } else { 9 }, false), (0, true)],
+        })
+    }
+
     /// 1 次元のスクロールの管の番号（S-26．管の最後）．無ければ None．
     pub fn scroll_pipe(&self) -> Option<usize> {
         let t = self.turbo?;

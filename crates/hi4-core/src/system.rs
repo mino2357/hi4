@@ -893,6 +893,10 @@ impl System {
     pub fn egr_series(&self) -> impl Iterator<Item = &EgrRecord> {
         self.egr_series.iter()
     }
+    /// 管 `pipe` の端（`left` が真なら左）のつなぎ先．無い管なら None（S-28：音源の端の確かめ）．
+    pub fn end_link(&self, pipe: usize, left: bool) -> Option<Link> {
+        self.links.get(pipe).map(|l| l[if left { 0 } else { 1 }])
+    }
     /// 容積につないだ管端の開口の比（S-17 の手順 3）．容積につないだ端でなければ None．
     pub fn link_psi(&self, pipe: usize, left: bool) -> Option<f64> {
         match self.links.get(pipe)?[if left { 0 } else { 1 }] {

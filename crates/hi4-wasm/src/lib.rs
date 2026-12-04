@@ -176,3 +176,92 @@ pub fn bench_engine(ncyl: usize, n: usize, real: bool, fire: u8) -> hi4_core::Sy
     en.theta0 = PI;
     hi4_core::System::build(SystemParts { pipes, cylinders: cyls, links, engine: Some(en), reactions: fire, ..Default::default() }).expect("測定の系")
 }
+
+/// 4 気筒の既定の系（S-13 の寸法，6 成分の気体，反応あり，回転数は一定，全負荷）．`turbo` なら過給の系（S-22 の既定）．
+pub fn inline4_default(rpm: f64, turbo: bool) -> hi4_core::Inline4 {
+    use hi4_core::{CamPhase, Combustion, CylinderConfig, CylinderWall, Dynamics, Dyno, Geometry, IgnitionControl, Inline4, Injection, TurboSetup, Valve};
+    let valve = |o: f64, l: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: l, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
+    let comb = Combustion { control: Some(IgnitionControl::default()), ..Default::default() };
+    let c = CylinderConfig { name: "気筒".into(), geom: Geometry { bore: 0.086, stroke: 0.086, rod: 0.1435, cr: 10.0 }, offset: 0.0, intake: valve(350.0, 0.009, 0.033), exhaust: valve(140.0, 0.009, 0.028), combustion: Some(comb), wall: Some(CylinderWall::default()), injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }) };
+    let mut e = Inline4::new(c, Y_AIR, Some(RealGas::default()));
+    e.rpm = rpm;
+    e.reactions = true;
+    e.dynamics = Some(Dynamics::new(Dyno::Fixed));
+    if turbo {
+        e.turbo = Some(TurboSetup::default());
+    }
+    e
+}
+
+/// 4 気筒の既定の系を `cycles` サイクル回し，最後の 2 サイクル（と遅れの違いと差分の幅の余裕）の音源の記録を返す（S-28 の手順 1）．
+/// 音源は尾管の出口（距離 `r_ex`）と吸気口（`r_in`）の順．音速は大気の温度の値．返すのは記録，最後のサイクルの初めの時刻，サイクルの長さ．
+pub fn sound_track_inline4(rpm: f64, cycles: u32, turbo: bool, r_ex: f64, r_in: f64) -> Result<(hi4_core::sound::SoundTrack, f64, f64), String> {
+    use hi4_core::sound::{SoundSource, SoundTrack};
+    let e = inline4_default(rpm, turbo);
+    let ends = e.sound_ends().ok_or("大気の端が無い")?;
+    let mut s = e.build().map_err(|x| format!("{x:?}"))?;
+    let c0 = (1.4 * 287.0 * e.t_atm).sqrt();
+    let src = |(pipe, left): (usize, bool), r: f64| SoundSource { pipe, left, r, on: true };
+    let mut tr = SoundTrack::new(&s, c0, vec![src(ends[0], r_ex), src(ends[1], r_in)]).map_err(|x| format!("{x:?}"))?;
+    let period = 4.0 * std::f64::consts::PI / (rpm * std::f64::consts::PI / 30.0);
+    let cycles = cycles.max(2);
+    for _ in 0..cycles - 2 {
+        s.step(period).map_err(|x| format!("{x:?}"))?;
+    }
+    let margin = (r_ex - r_in).abs() / c0 + 1e-3;
+    let t_a = s.time() + period;
+    let t_end = t_a + period + margin;
+    tr.record(&s);
+    while s.time() < t_end - 1e-12 {
+        s.step_once(t_end - s.time()).map_err(|x| format!("{x:?}"))?;
+        tr.record(&s);
+    }
+    Ok((tr, t_a, period))
+}
+
+/// 1 サイクルの音（S-28 の手順 3〜5）を，4 気筒の既定の系で作る．`flags` の 1 の位で排気，2 の位で吸気を入れる．標本化周波数 48 kHz，フルスケール 20 Pa．
+pub fn sound_inline4(rpm: f64, cycles: u32, turbo: bool, r_ex: f64, r_in: f64, flags: u32) -> Result<hi4_core::sound::SoundCycle, String> {
+    let (mut tr, t_a, period) = sound_track_inline4(rpm, cycles, turbo, r_ex, r_in)?;
+    tr.sources[0].on = flags & 1 != 0;
+    tr.sources[1].on = flags & 2 != 0;
+    tr.render(t_a, period, 48e3, 20.0).map_err(|x| format!("{x:?}"))
+}
+
+/// f32 の列を確保する（呼ぶ側が `hi4_free_f32` で返す）．
+#[no_mangle]
+pub extern "C" fn hi4_alloc_f32(n: u32) -> *mut f32 {
+    let mut v = vec![0.0f32; n as usize];
+    let p = v.as_mut_ptr();
+    std::mem::forget(v);
+    p
+}
+
+/// `hi4_alloc_f32` で確保した列を返す．
+///
+/// # Safety
+/// `p` と `n` は `hi4_alloc_f32` が返した組で，まだ返していないこと．
+#[no_mangle]
+pub unsafe extern "C" fn hi4_free_f32(p: *mut f32, n: u32) {
+    if !p.is_null() {
+        drop(unsafe { Vec::from_raw_parts(p, n as usize, n as usize) });
+    }
+}
+
+/// 4 気筒の既定の系の 1 サイクルの再生の波形（S-28 の手順 6）．`out` に最大 `cap` 個の標本（E-SN02．$\pm 1$）を書き，
+/// `info` に 7 つの値（実際の標本化周波数 [Hz]，音圧レベル（和，排気，吸気）[dB]，音圧の最大 [Pa]，切った標本の数，継ぎ目の段差）を書く
+/// （「無い」音圧レベルは NaN）．返すのは標本の数 $N$（`cap` より大きければ書いたのは `cap` 個）．誤りなら −1．
+///
+/// # Safety
+/// `out` は `cap` 個の f32，`info` は 7 個の f64 を書ける領域．
+#[no_mangle]
+pub unsafe extern "C" fn hi4_sound_inline4(rpm: f64, cycles: u32, turbo: u32, r_ex: f64, r_in: f64, flags: u32, out: *mut f32, cap: u32, info: *mut f64) -> i32 {
+    let Ok(c) = sound_inline4(rpm, cycles, turbo != 0, r_ex, r_in, flags) else { return -1 };
+    let n = c.s.len().min(cap as usize);
+    let out = unsafe { std::slice::from_raw_parts_mut(out, n) };
+    out.copy_from_slice(&c.s[..n]);
+    let lp = |x: Option<f64>| x.unwrap_or(f64::NAN);
+    let vals = [c.fs, lp(c.lp), lp(c.lp_each[0]), lp(c.lp_each[1]), c.peak, c.clipped as f64, c.seam];
+    let info = unsafe { std::slice::from_raw_parts_mut(info, 7) };
+    info.copy_from_slice(&vals);
+    c.s.len() as i32
+}
