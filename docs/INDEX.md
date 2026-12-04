@@ -57,7 +57,7 @@
 | P-64 | 排気管の中の酸化（CO の酸化と発熱） | 排気の後処理と音 | 採用（2026-11-27） |  | 中 | P-05 | – | D-24 | R-06 R-13 | `phenomena/P-64.md`（355） | 20370 |
 | P-65 | すきまと油膜による未燃の炭化水素 | 筒内とガス交換 | 候補 |  | 中 | – | – | – | – | `phenomena/P-65.md`（346） | 346 |
 | P-66 | 機関から出る NO | 筒内とガス交換 | 採用（2026-11-27） |  | 中 | – | – | D-23 D-24 | R-17 | `phenomena/P-66.md`（361） | 18513 |
-| P-67 | サイクルごとの燃焼の揺らぎ（乱れによる不規則な変動） | 筒内とガス交換 | 候補 |  | 中 | P-37 | – | – | – | `phenomena/P-67.md`（547） | 797 |
+| P-67 | サイクルごとの燃焼の揺らぎ（乱れによる不規則な変動） | 筒内とガス交換 | 候補 |  | 中 | P-37 | – | – | – | `phenomena/P-67.md`（599） | 849 |
 | P-68 | 管の出口の噴流の音（広い帯域の流れの音） | 排気の後処理と音 | 候補 |  | 中 | P-45 | – | – | – | `phenomena/P-68.md`（517） | 1130 |
 | P-69 | 管の出口の音の放射（周波数による反射の違いと端の補正） | 排気の後処理と音 | 候補 |  | 中 | P-45 P-01 | – | – | – | `phenomena/P-69.md`（423） | 1036 |
 
@@ -239,7 +239,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 11196 |
+| `docs/changes/2026-11-29-handover.md` | 11493 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -278,4 +278,4 @@
 | `docs/changes/2026-12-03-impl-stage5g.md` | 5270 |
 | `docs/changes/2026-12-03-test-time-2.md` | 3259 |
 | `docs/changes/2026-12-04-impl-stage6a.md` | 4418 |
-| `docs/changes/2026-12-04-impl-stage6b.md` | 5134 |
+| `docs/changes/2026-12-04-impl-stage6b.md` | 7623 |
