@@ -245,3 +245,77 @@ fn long_k133_k137_inline4_turbo() {
     judge_a("long 保存", r.eps_res - r.de_stored - (r.w_ind - r.w_brake - r.w_fric), n_ops, r.e_fuel.abs() + r.dh_sens.abs() + r.q_cyl.abs() + r.w_ind.abs());
     assert!(r.w_turb > 0.0 && r.w_ftc > 0.0);
 }
+
+fn log_line(name: &str, line: &str) {
+    use std::io::Write;
+    println!("{line}");
+    if let Ok(dir) = std::env::var("HI4_OUT") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{dir}/{name}")) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// 測ること（S-29 の 1，2．予測として記録．判定しない．重いので手で走らせる）：4 気筒（NA と過給．3000 rpm と 2000 rpm，全負荷）と，
+/// NA の部分負荷（2000 rpm，吸気の開口の比 0.2）の，16 サイクル目の内訳．
+#[test]
+#[ignore]
+fn measure_loss_breakdown() {
+    use hi4_core::{IgnitionControl, Inline4, TurboSetup};
+    let cases: [(&str, f64, bool, f64); 5] = [("NA 3000 rpm 全負荷", 3000.0, false, 1.0), ("NA 2000 rpm 全負荷", 2000.0, false, 1.0), ("NA 2000 rpm 開口の比 0.2", 2000.0, false, 0.2), ("過給 3000 rpm 全負荷", 3000.0, true, 1.0), ("過給 2000 rpm 全負荷", 2000.0, true, 1.0)];
+    std::thread::scope(|sc| {
+        for (name, rpm, turbo, psi) in cases {
+            sc.spawn(move || {
+                let comb = Combustion { control: Some(IgnitionControl::default()), ..Default::default() };
+                let c = CylinderConfig { name: "気筒".into(), geom: Geometry { bore: 0.086, stroke: 0.086, rod: 0.1435, cr: 10.0 }, offset: 0.0, intake: valve(350.0, 0.009, 0.033), exhaust: valve(140.0, 0.009, 0.028), combustion: Some(comb), wall: Some(CylinderWall::default()), injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }) };
+                let mut e = Inline4::new(c, Y_AIR, Some(RealGas::default()));
+                e.rpm = rpm;
+                e.reactions = true;
+                e.dynamics = Some(Dynamics::new(Dyno::Fixed));
+                e.intake_psi = psi;
+                e.losses = true;
+                if turbo {
+                    e.turbo = Some(TurboSetup::default());
+                }
+                let mut s = e.build().unwrap();
+                let t0 = std::time::Instant::now();
+                let period = 4.0 * PI / (rpm * PI / 30.0);
+                for _ in 0..16 {
+                    s.step(period).unwrap();
+                }
+                let r = *s.loss_series().last().unwrap();
+                let pc = |x: f64| 100.0 * x / r.e_fuel;
+                log_line(
+                    "loss.txt",
+                    &format!(
+                        "{name}（16 サイクル目，{:.0} s）：E_f {:.1} J；軸 {:.2} %，摩擦 {:.2} %，過給機の軸 {:.2} %，筒内の壁 {:.2} %，管の壁 {:.2} %，排気の顕熱 {:.2} %，未燃（燃料）{:.2} %，未燃（気体）{:.2} %，ε_res {:+.3} %；ポンプ仕事 {:.2} %，タービンの仕事 {:.2} %；効率 燃焼 {:.4}，図示 {:.4}，ガス交換 {:.4}，機械 {:.4}",
+                        t0.elapsed().as_secs_f64(),
+                        r.e_fuel,
+                        pc(r.w_brake),
+                        pc(r.w_fric),
+                        pc(r.w_ftc),
+                        pc(r.q_cyl),
+                        pc(r.q_pipe),
+                        pc(r.dh_sens),
+                        pc(r.e_ub_f),
+                        pc(r.e_ub_g),
+                        pc(r.eps_res),
+                        pc(r.w_pump),
+                        pc(r.w_turb),
+                        r.eta_comb.unwrap_or(f64::NAN),
+                        r.eta_ig.unwrap_or(f64::NAN),
+                        r.eta_ge.unwrap_or(f64::NAN),
+                        r.eta_me.unwrap_or(f64::NAN)
+                    ),
+                );
+            });
+        }
+    });
+    // 速さ：損失の内訳を入れたときと切ったときの 1 ステップの時間（速い系，2 サイクル）
+    for on in [false, true] {
+        let mut s = single(1.0, true, on);
+        let t0 = std::time::Instant::now();
+        s.step(2.0 * CYCLE_T).unwrap();
+        log_line("loss.txt", &format!("速さ（1 気筒の速い系．損失の内訳 {on}）：1 ステップ {:.2} µs（{} ステップ）", t0.elapsed().as_secs_f64() / s.steps() as f64 * 1e6, s.steps()));
+    }
+}

@@ -280,4 +280,4 @@
 | `docs/changes/2026-12-03-test-time-2.md` | 3259 |
 | `docs/changes/2026-12-04-impl-stage6a.md` | 4418 |
 | `docs/changes/2026-12-04-impl-stage6b.md` | 12534 |
-| `docs/changes/2026-12-05-impl-stage7a.md` | 3280 |
+| `docs/changes/2026-12-05-impl-stage7a.md` | 4892 |
