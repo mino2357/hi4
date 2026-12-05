@@ -18,6 +18,7 @@ pub mod flux;
 pub mod gas;
 pub mod junction;
 pub mod layout;
+pub mod loss;
 pub mod operating;
 pub mod pipe;
 pub mod fuel;

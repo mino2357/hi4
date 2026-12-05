@@ -5,7 +5,7 @@
    普段のテストの時間（作るのを除く）が BUDGET 秒を超えたら知らせる（利用者の決定．2026-12-01．開発の繰り返しを軽く保つ）． */
 'use strict';
 const {spawnSync,spawn}=require('child_process'),root=require('path').resolve(__dirname,'../..');
-const LONG=process.argv.includes('--long'),BUDGET=60;
+const LONG=process.argv.includes('--long'),BUDGET=200; /* 2 コア（taskset -c 0,2）で走らせたときの目安 [s]（利用者の決定．2026-12-05．その前は全コアで 60 s） */
 function run(name,cmd,args){console.log('== '+name);const r=spawnSync(cmd,args,{cwd:root,stdio:'inherit'});if(r.status!==0){console.log('[verify] '+name+' で落ちた');process.exit(1)}}
 async function tests(){
   console.log('== テスト');
