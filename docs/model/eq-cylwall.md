@@ -13,26 +13,26 @@ source: D-11 R-13
 h_w = C_h \cdot 3.26\,B^{-0.2}\left(\frac{p}{1000}\right)^{0.8}\bar T^{-0.55}\,w^{0.8}, \qquad w = C_1\,\frac{S\lvert\omega\rvert}{\pi} + C_2\,\frac{V_d T_r}{p_r V_r}\max\!\left(0,\ p - p_r\Big(\frac{V_r}{V}\Big)^{1.33}\right)
 ```
 
-### E-Y02：壁への熱（全体）
+### E-Y02：壁への熱（全体．2 つのゾーンの和．1 ゾーンのときは $h_w A_{w,c}(T - T_{w,c})$）
 - defines: Qw_c
-- uses: h_wo A_wc T_wc T_u T_b m_u m_b
+- uses: Qw_u Qw_b
 
 ```math
-\dot Q_w = h_w A_{w,c}\,(\bar T - T_{w,c}), \qquad \bar T = \frac{m_u T_u + m_b T_b}{m_u + m_b}
+\dot Q_w = \dot Q_u + \dot Q_b
 ```
 
-### E-Y03：未燃部の分（壁の面積を質量の割合で分ける．既燃部の分との和は E-Y02 に一致する）
+### E-Y03：未燃部の分（未燃部は自分の温度差を持つ．壁の面積は体積の割合で分ける）
 - defines: Qw_u
-- uses: h_wo A_wc m_u m_b T_u T_wc
+- uses: h_wo A_wc V_u V_cyl T_u T_wc
 
 ```math
-\dot Q_u = h_w A_{w,c}\,\frac{m_u}{m_u + m_b}\,(T_u - T_{w,c})
+\dot Q_u = h_w A_{w,c}\,\frac{V_u}{V}\,(T_u - T_{w,c})
 ```
 
-### E-Y04：既燃部の分
+### E-Y04：既燃部の分（既燃部は自分の温度差を持つ．壁の面積は体積の割合で分ける．$V_u + V_b = V$（E-Z07））
 - defines: Qw_b
-- uses: Qw_c Qw_u
+- uses: h_wo A_wc V_b V_cyl T_b T_wc
 
 ```math
-\dot Q_b = \dot Q_w - \dot Q_u
+\dot Q_b = h_w A_{w,c}\,\frac{V_b}{V}\,(T_b - T_{w,c})
 ```
