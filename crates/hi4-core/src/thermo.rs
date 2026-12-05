@@ -256,6 +256,22 @@ impl RealGas {
         stub!();
         RU / self.m_a
     }
+    /// 種ごとの低位発熱量（S-29 の手順 2 の 2）：10 種のモルあたりの値 $H_{u,i} M_i$ [J/mol] と，燃料の蒸気の値 $H_{u,f}$ [J/kg]．
+    /// 種の 1 mol が基準の温度 $T_0$ で完全に酸化して $\mathrm{CO_2}$，$\mathrm{H_2O}$（気体），$\mathrm{N_2}$ になるときに出る熱（生成 enthalpy から）．
+    /// $\mathrm{CO_2}$，$\mathrm{H_2O}$，$\mathrm{N_2}$，$\mathrm{O_2}$ は 0．燃料の蒸気は，液体の低位発熱量と蒸発潜熱の和になる（`new` の作り方）．
+    pub fn heating_values(&self) -> ([f64; NS], f64) {
+        let h = |c: &Nasa| h_rt(c, T0) * RU * T0;
+        let (h_co2, h_h2o, h_n2, h_o2) = (h(&COEF[CO2]), h(&COEF[H2O]), h(&COEF[N2]), h(&COEF[O2]));
+        let q = |hi: f64, a: [f64; 4]| hi - a[0] * h_co2 - 0.5 * a[1] * h_h2o - 0.5 * a[3] * h_n2 + (a[0] + 0.25 * a[1] - 0.5 * a[2]) * h_o2;
+        let mut out = [0.0; NS];
+        for (j, o) in out.iter_mut().enumerate() {
+            // 完全に酸化した種は式のうえで 0（丸めを残さない）
+            *o = if matches!(j, CO2 | H2O | N2 | O2) { 0.0 } else { q(h(&COEF[j]), ATOMS[j]) };
+        }
+        let qf = q(h(&self.fuel), [self.n_c, self.n_c * self.y_hc, 0.0, 0.0]);
+        (out, qf / self.m_f)
+    }
+
     /// 燃料の蒸気の比 enthalpy $h_f(T)$ [J/kg]（生成 enthalpy を含む．S-11 の手順 1 の 7）．
     pub fn fuel_enthalpy(&self, t: f64) -> f64 {
         RU * t * h_rt(&self.fuel, t) / self.m_f

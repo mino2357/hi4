@@ -86,6 +86,8 @@ pub struct Inline4 {
     pub turbo: Option<TurboSetup>,
     /// スロットルの動き（S-25．過給の系だけ）：動かした後の開口の比，動かし始める時刻 [s]，動かす時間 [s]．動かす前は `intake_psi`
     pub throttle_move: Option<(f64, f64, f64)>,
+    /// 損失の内訳を入れる（S-29．既定は切）
+    pub losses: bool,
 }
 
 /// 4 気筒の系の過給の設定（S-22 の手順 3，4，6．既定は推定）．
@@ -253,6 +255,7 @@ impl Inline4 {
             fuel: None,
             turbo: None,
             throttle_move: None,
+            losses: false,
         }
     }
 
@@ -414,6 +417,7 @@ impl Inline4 {
             egr_probe: self.egr.map(|_| crate::system::EgrProbe { pipe: Self::PIPE_EGR, left: false }),
             sensors,
             fuel: self.fuel.clone(),
+            losses: self.losses,
             ..Default::default()
         })
     }
@@ -597,6 +601,7 @@ impl Inline4 {
             exhaust_limit: self.exhaust_limit.map(|x| crate::system::ExhaustLimit { pipe: 9, left: false, pipe2: twin.map(|t| t.0), ..x }),
             sensors,
             fuel: self.fuel.clone(),
+            losses: self.losses,
             compressors: vec![crate::turbo::Compressor { inlet: 1, outlet: 2, cfg: tc.comp, omega: w0, mdot0: 0.0 }],
             turbines: vec![crate::turbo::Turbine { inlet: 3, inlet2: twin.map(|t| t.1), outlet: 4, cfg: tc.turb, omega: w0 }],
             valves,

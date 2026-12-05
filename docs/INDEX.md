@@ -209,7 +209,7 @@
 | S-26 | 段階 5g：スクロールを 1 次元の管にしたタービン（脈動する流れでの準定常からのずれ） | 承認（2026-12-03） | R-31 | S-21 | `spec/S-26.md`（5092） | 22082 |
 | S-27 | 段階 6a：触媒の担体の暖機と熱容量 | 承認（2026-12-04） | R-32 | S-07 | `spec/S-27.md`（5891） | 10750 |
 | S-28 | 段階 6b：排気音と吸気音 | 承認（2026-12-04） | R-34 | S-13 | `spec/S-28.md`（5255） | 22617 |
-| S-29 | 段階 7a：損失の内訳 | 承認（2026-12-04） | R-35 | S-15 | `spec/S-29.md`（4400） | 28442 |
+| S-29 | 段階 7a：損失の内訳 | 承認（2026-12-04） | R-35 | S-15 | `spec/S-29.md`（4966） | 29008 |
 
 ## 7. そのほかのファイル
 
@@ -240,7 +240,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 11802 |
+| `docs/changes/2026-11-29-handover.md` | 12066 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -280,3 +280,4 @@
 | `docs/changes/2026-12-03-test-time-2.md` | 3259 |
 | `docs/changes/2026-12-04-impl-stage6a.md` | 4418 |
 | `docs/changes/2026-12-04-impl-stage6b.md` | 12534 |
+| `docs/changes/2026-12-05-impl-stage7a.md` | 3280 |

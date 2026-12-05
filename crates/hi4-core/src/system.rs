@@ -159,6 +159,8 @@ pub struct SystemParts {
     pub throttle: Option<crate::turbo::ThrottleMove>,
     /// 再循環弁（S-25．E-TH02，E-TH03）
     pub recirc: Option<crate::turbo::Recirc>,
+    /// 損失の内訳を入れる（S-29．既定は切．6 成分の気体と機関が要る）
+    pub losses: bool,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -362,6 +364,37 @@ pub struct System {
     throttle: Option<crate::turbo::ThrottleMove>,
     /// 再循環弁（S-25）：設定，開いているか，ステップの初めの値，開いた回数と閉じた回数とステップの初めの値
     recirc: Option<RecircRt>,
+    loss: Option<LossRt>,
+}
+
+/// 損失の内訳の状態（S-29）．
+struct LossRt {
+    /// 種ごとのモルあたりの低位発熱量 [J/mol] と，燃料の蒸気の低位発熱量 [J/kg]
+    hv: ([f64; crate::thermo::NS], f64),
+    /// 区切りからの積算：行程ごとの $\int p\,dV$（4 つ），境界の全 enthalpy の流出，燃料の蒸気の流出，化学エネルギーの流出．ステップの初めの値
+    acc: [f64; 7],
+    acc0: [f64; 7],
+    /// 前の区切りの時点の，作ってからの積算（`loss_totals` の並び）と，気筒ごとの噴いた質量
+    snap: [f64; 9],
+    inj: Vec<f64>,
+    /// 段ごとの，大気につないだ管端の流出の気体の化学エネルギー [J/kg]（管，端の順）
+    chem: Vec<(usize, bool, f64)>,
+    warm: Warm,
+    series: std::collections::VecDeque<crate::loss::LossRecord>,
+}
+
+impl LossRt {
+    /// 大気から流入する気体の，燃料の蒸気を除く化学エネルギー [J/kg]（容器の温度と圧力と組成から．空気なら 0）．求まらなければ 0．
+    fn chem_in(&self, p: &Pipe, left: bool, real: Option<&RealGas>) -> f64 {
+        let Some(rg) = real else { return 0.0 };
+        let c = if left { p.config().left } else { p.config().right };
+        let mut w = Warm::default();
+        let rho = c.p0 / (rg.r_air() * c.t0);
+        match rg.composition(c.t0, rho, &c.y0, &mut w) {
+            Ok(n) => n.iter().zip(&self.hv.0).map(|(n, q)| n * q).sum(),
+            Err(_) => 0.0,
+        }
+    }
 }
 
 /// 再循環弁の状態（S-25）．
@@ -461,7 +494,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc, losses } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
@@ -730,9 +763,20 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         for (t, sc) in s.turbs.iter_mut().zip(scrolls) {
             t.scroll = sc;
+        }
+        // 損失の内訳（S-29 の手順 1）
+        if losses {
+            let (Some(rg), Some(_)) = (s.real.as_ref(), s.engine) else {
+                return Err(SystemError::Config("損失の内訳：6 成分の気体と機関が要る"));
+            };
+            let chem = s.links.iter().enumerate().flat_map(|(i, l)| l.iter().enumerate().filter(|(_, x)| matches!(x, Link::Fixed(_))).map(move |(side, _)| (i, side == 0, 0.0))).collect();
+            let mut rt = LossRt { hv: rg.heating_values(), acc: [0.0; 7], acc0: [0.0; 7], snap: [0.0; 9], inj: vec![], chem, warm: Warm::default(), series: Default::default() };
+            rt.snap = s.loss_totals();
+            rt.inj = s.cyls.iter().map(|c| c.injected_total()).collect();
+            s.loss = Some(rt);
         }
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
@@ -893,6 +937,77 @@ impl System {
     pub fn egr_series(&self) -> impl Iterator<Item = &EgrRecord> {
         self.egr_series.iter()
     }
+    /// 損失の内訳に使う，作ってからの積算（S-29 の手順 3）：摩擦の仕事，軸の仕事，筒内の壁への熱，気体から管と容積の壁へ出た熱，
+    /// タービンの仕事，過給機の軸の損失，気体と液体の燃料の全エネルギー，過給機の軸が受け取った仕事，筒内の $\int p\,dV$．
+    fn loss_totals(&self) -> [f64; 9] {
+        let q_cyl: f64 = self.cyls.iter().map(|c| c.heat_total()).sum();
+        let q_pipe: f64 = -(self.pipes.iter().map(|p| p.wall_heat_total()).sum::<f64>() + self.qwall);
+        // 過給機の軸の損失（E-A18）：軸のあるタービンの仕事の (1 − η_m)．軸が 1 本のとき，全部のタービンの仕事はその軸のもの
+        let w_ftc: f64 = self.shafts.iter().map(|s| (1.0 - s.s.eta_m) * self.turb_work).sum();
+        let work: f64 = self.cyls.iter().map(|c| c.work_total()).sum();
+        [self.rot_acc[2], self.rot_acc[4], q_cyl, q_pipe, self.turb_work, w_ftc, self.totals()[1], self.shaft_work, work]
+    }
+
+    /// 損失の内訳：大気につないだ管端の端のセルの気体の，燃料の蒸気を除く化学エネルギー [J/kg]（混合気 1 kg あたり．E-A22 の $(1 - Y_f)\sum_i w_i H_{u,i}$）を，その段の状態から求める．
+    fn loss_boundary_chem(&mut self) -> Result<(), (usize, usize)> {
+        let (Some(l), Some(rg)) = (self.loss.as_mut(), self.real.as_ref()) else { return Ok(()) };
+        for (pi, left, e) in l.chem.iter_mut() {
+            let p = &self.pipes[*pi];
+            let cell = if *left { 0 } else { p.n() - 1 };
+            let w = p.prim(cell);
+            let n = rg.composition(p.temperature(cell), w.rho, &w.y, &mut l.warm).map_err(|_| (*pi, cell))?;
+            *e = n.iter().zip(&l.hv.0).map(|(n, q)| n * q).sum(); // E-A22
+        }
+        Ok(())
+    }
+
+    /// 損失の内訳：系のサイクルの区切りで，積んだ量から記録を作る（S-29 の手順 4）．
+    fn loss_cycle(&mut self) {
+        if self.loss.is_none() {
+            return;
+        }
+        let now = self.loss_totals();
+        let inj_now: Vec<f64> = self.cyls.iter().map(|c| c.injected_total()).collect();
+        let l = self.loss.as_mut().expect("損失の内訳");
+        let d: [f64; 9] = std::array::from_fn(|k| now[k] - l.snap[k]);
+        let hu_f = l.hv.1;
+        let (mut e_fuel, mut h_liquid) = (0.0, 0.0);
+        for (c, (m1, m0)) in self.cyls.iter().zip(inj_now.iter().zip(&l.inj)) {
+            let dm = m1 - m0;
+            // 液体の燃料の低位発熱量 H_u = H_{u,f} − h_fg（熱物性と同じ基準．S-29 の手順 2）
+            let h_fg = c.cfg.injection.map(|i| i.h_fg).unwrap_or(0.0);
+            e_fuel += dm * (hu_f - h_fg); // E-A09
+            h_liquid += dm * c.liquid_enthalpy();
+        }
+        let cyc = crate::loss::LossCycle {
+            e_fuel,
+            h_liquid,
+            strokes: [l.acc[0], l.acc[1], l.acc[2], l.acc[3]],
+            w_fric: d[0],
+            w_brake: d[1],
+            q_cyl: d[2],
+            q_pipe: d[3],
+            w_turb: d[4],
+            w_ftc: d[5],
+            h_out: l.acc[4],
+            fuel_out: l.acc[5],
+            chem_out: l.acc[6],
+            de_stored: d[6] + d[7],
+        };
+        if l.series.len() == crate::cylinder::N_REC {
+            l.series.pop_front();
+        }
+        l.series.push_back(crate::loss::breakdown(&cyc, hu_f));
+        l.acc = [0.0; 7];
+        l.snap = now;
+        l.inj = inj_now;
+    }
+
+    /// 損失の内訳の記録（古い順．S-29）．入れていなければ空．
+    pub fn loss_series(&self) -> impl Iterator<Item = &crate::loss::LossRecord> {
+        self.loss.iter().flat_map(|l| l.series.iter())
+    }
+
     /// 管 `pipe` の端（`left` が真なら左）のつなぎ先．無い管なら None（S-28：音源の端の確かめ）．
     pub fn end_link(&self, pipe: usize, left: bool) -> Option<Link> {
         self.links.get(pipe).map(|l| l[if left { 0 } else { 1 }])
@@ -1070,6 +1185,9 @@ impl System {
         }
         self.qwall = self.qwall0;
         self.produced = self.produced0;
+        if let Some(l) = self.loss.as_mut() {
+            l.acc = l.acc0;
+        }
         self.rot = self.rot_saved;
         self.rot_acc = self.rot_acc0;
         self.ex_acc = self.ex_acc0;
@@ -1136,6 +1254,9 @@ impl System {
         }
         self.qwall0 = self.qwall;
         self.produced0 = self.produced;
+        if let Some(l) = self.loss.as_mut() {
+            l.acc0 = l.acc;
+        }
         for c in self.cyls.iter_mut() {
             c.saved = c.q;
             c.saved_st = c.st;
@@ -1354,6 +1475,11 @@ impl System {
                 c.acc.work += wgt * dt * c.st.p * c.st.dvdt;
                 c.work_sum += wgt * dt * c.st.p * c.st.dvdt;
                 let th = th_s - c.cfg.offset;
+                if let Some(l) = self.loss.as_mut() {
+                    // 行程ごとの p dV（S-29 の手順 3 の 2）：その段の気筒のクランク角で，膨張，排気，吸気，圧縮に分ける
+                    let k = ((th.rem_euclid(CYCLE) / std::f64::consts::PI) as usize).min(3);
+                    l.acc[k] += wgt * dt * c.st.p * c.st.dvdt; // E-A10，E-A11
+                }
                 let closed = match en {
                     Some(e) => {
                         let (iv, ev) = (&c.cfg.intake, &c.cfg.exhaust);
@@ -1386,9 +1512,26 @@ impl System {
                 let t = self.t;
                 return Err(self.abort_all(e.at(t)));
             }
+            // 損失の内訳：大気につないだ管端の，流出する気体（端のセル）の化学エネルギー（S-29 の手順 3 の 7．管を進める前の，その段の状態から）
+            if let Err((pipe, cell)) = self.loss_boundary_chem() {
+                return Err(self.abort_all(SystemError::Pipe { pipe, error: Error::NonPhysical { cell, time: self.t } }));
+            }
             for i in 0..self.pipes.len() {
                 if let Err(error) = self.pipes[i].stage(s, dt) {
                     return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
+                }
+                // 損失の内訳：大気につないだ管端の面の流束を積む（外へ出る向きが正．S-29 の手順 3 の 7）
+                if let Some(l) = self.loss.as_mut() {
+                    for &(pi, left, e_out) in l.chem.iter().filter(|x| x.0 == i) {
+                        let (f, area) = self.pipes[pi].end_flux_value(left);
+                        let sgn = if left { -area } else { area };
+                        let m_out = sgn * f.m;
+                        l.acc[4] += wgt * dt * sgn * f.e; // E-A20 の正味の流出
+                        l.acc[5] += wgt * dt * sgn * f.y[1]; // E-A21
+                        // 流出は端のセルの気体．流入は大気（空気なら 0．一般には容器の組成から）
+                        let e_chem = if m_out >= 0.0 { e_out } else { l.chem_in(&self.pipes[pi], left, self.real.as_ref()) };
+                        l.acc[6] += wgt * dt * m_out * e_chem; // E-A22
+                    }
                 }
                 // インタークーラの入口と出口の面の積算（E-IC01．S-23 の手順 3）：面の質量流量（管の向きが正）と，端のセルの温度
                 if let Some(c) = self.ic.as_mut().filter(|c| c.p.pipe == i) {
@@ -1644,6 +1787,8 @@ impl System {
                     c.pmin = [f64::INFINITY; 2];
                     c.pmax = [f64::NEG_INFINITY; 2];
                 }
+                // 損失の内訳（S-29 の手順 4）
+                self.loss_cycle();
                 // 燃料の制御の更新（E-N05〜E-N08．S-19 の手順 3〜6）
                 if let Some(f) = self.fuel.as_mut() {
                     let phi_s = if f.cfg.uses_sensor() { self.sens[f.cfg.sensor].series.back().and_then(|r| r.phi_mean) } else { None };
