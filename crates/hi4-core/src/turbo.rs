@@ -474,6 +474,9 @@ pub struct BoostControl {
     pub a_max: f64,
     pub k_wg: f64,
     pub on: bool,
+    /// 試作：比例のゲイン（0 なら積分だけ），ウェイストゲートを開け切る（部分負荷）
+    pub k_p: f64,
+    pub wg_open: bool,
 }
 
 impl BoostControl {

@@ -105,6 +105,9 @@ pub struct TurboSetup {
     pub p_target: f64,
     pub k_wg: f64,
     pub control: bool,
+    /// 試作：比例のゲイン，スロットルを絞ったらウェイストゲートを開け切る
+    pub k_p: f64,
+    pub split: bool,
     /// 簡易計算の機関の側の量（体積効率，タービンの入口の温度 [K]）
     pub eta_v: f64,
     pub t03: f64,
@@ -209,6 +212,8 @@ impl Default for TurboSetup {
             a_wg_max: crate::turbo::BoostControl::A_MAX,
             p_target: crate::turbo::BoostControl::P_TARGET,
             k_wg: crate::turbo::BoostControl::K_WG,
+            k_p: 0.0,
+            split: false,
             control: true,
             eta_v: 0.95,
             t03: 1100.0,
@@ -614,7 +619,7 @@ impl Inline4 {
             recirc: tc.recirc.map(|(a_max, dp_open, dp_close)| crate::turbo::Recirc { valve: n_wg, up: throttle_vol, st: 0, a_max, dp_open, dp_close }),
             throttle: self.throttle_move.map(|(psi1, t0, t_th)| crate::turbo::ThrottleMove { pipe: 0, left: true, psi0: self.intake_psi, psi1, t0, t_th }),
             shafts: vec![crate::turbo::Shaft { compressor: 0, turbine: 0, i_tc: tc.i_tc, eta_m: tc.eta_m, omega0: w0 }],
-            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control }),
+            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control, k_p: tc.k_p, wg_open: tc.split && self.intake_psi < 1.0 }),
             intercooler: tc.intercooler.map(|ic| crate::turbo::IcProbe { pipe: Self::PIPE_IC, tank_in: 2, tank_out: 5, tw: ic.tw }),
             ..Default::default()
         })

@@ -34,9 +34,13 @@ struct Case {
     cycles: usize,
     /// ウェイストゲートの制御のゲイン $k_{wg}$（S-22 の既定は 0.5）
     kwg: f64,
+    kp: f64,
+    split: bool,
+    margin: f64,
+    enrich: bool,
 }
 
-const BASE: Case = Case { name: "", rpm: 3000.0, turbo: false, psi: 1.0, cb: 13.0, cd: 3.5, ex_wall: None, ic: false, g05: false, t03: 1100.0, cycles: 16, kwg: 0.5 };
+const BASE: Case = Case { name: "", rpm: 3000.0, turbo: false, psi: 1.0, cb: 13.0, cd: 3.5, ex_wall: None, ic: false, g05: false, t03: 1100.0, cycles: 16, kwg: 0.5, kp: 0.0, split: false, margin: 0.5, enrich: false };
 
 fn geom(u: Case) -> Geometry {
     if u.g05 {
@@ -48,7 +52,7 @@ fn geom(u: Case) -> Geometry {
 
 fn build(u: Case) -> System {
     let valve = |o: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
-    let comb = Combustion { c_b: u.cb, c_d: u.cd, control: Some(IgnitionControl::default()), ..Default::default() };
+    let comb = Combustion { c_b: u.cb, c_d: u.cd, control: Some(IgnitionControl { margin: u.margin, ..Default::default() }), ..Default::default() };
     let c = CylinderConfig { name: "気筒".into(), geom: geom(u), offset: 0.0, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028), combustion: Some(comb), wall: Some(CylinderWall::default()), injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }) };
     let mut e = Inline4::new(c, Y_AIR, Some(RealGas::default()));
     e.rpm = u.rpm;
@@ -57,8 +61,11 @@ fn build(u: Case) -> System {
     e.intake_psi = u.psi;
     e.losses = true;
     e.loss_split = true;
+    if u.enrich {
+        e.exhaust_limit = Some(hi4_core::ExhaustLimit::new(1.0));
+    }
     if u.turbo {
-        e.turbo = Some(TurboSetup { intercooler: u.ic.then(Intercooler::default), t03: u.t03, k_wg: u.kwg, ..Default::default() });
+        e.turbo = Some(TurboSetup { intercooler: u.ic.then(Intercooler::default), t03: u.t03, k_wg: u.kwg, k_p: u.kp, split: u.split, ..Default::default() });
     }
     let mut parts = e.parts().unwrap();
     if let Some(tw) = u.ex_wall {
@@ -289,13 +296,14 @@ fn run_series(u: Case, file: &str) {
 fn measure_preset_series() {
     let na = Case { cb: 9.5, cd: 1.4, ex_wall: Some(900.0), g05: true, ..BASE };
     let tc = Case { turbo: true, ic: true, t03: 1250.0, cycles: 80, ..na };
+    let m = Case { margin: 0.9, cycles: 60, ..tc };
     let all = [
-        (tc, "series_tc3000.csv"),
-        (Case { rpm: 2000.0, ..tc }, "series_tc2000.csv"),
-        (Case { psi: 0.05, cycles: 48, ..tc }, "series_tc3000_psi005.csv"),
-        (Case { cycles: 20, ..na }, "series_na3000.csv"),
-        (Case { kwg: 0.2, ..tc }, "series_tc3000_kwg02.csv"),
-        (Case { kwg: 0.1, ..tc }, "series_tc3000_kwg01.csv"),
+        (Case { kp: 2.0, kwg: 0.2, ..m }, "p_tc3000_pi.csv"),
+        (Case { kp: 1.0, kwg: 0.1, ..m }, "p_tc3000_pi_low.csv"),
+        (Case { kp: 2.0, kwg: 0.2, rpm: 2000.0, ..m }, "p_tc2000_pi.csv"),
+        (Case { kp: 2.0, kwg: 0.2, split: true, psi: 0.05, ..m }, "p_tc3000_part.csv"),
+        (Case { kp: 2.0, kwg: 0.2, enrich: true, ..m }, "p_tc3000_pi_enrich.csv"),
+        (m, "p_tc3000_i_margin.csv"),
     ];
     // HI4_CASES（番号をコンマで）で走らせるものを選び，HI4_THREADS で同時に走らせる数を決める（既定は全部，2）
     let pick: Option<Vec<usize>> = std::env::var("HI4_CASES").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect());
