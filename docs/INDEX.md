@@ -217,7 +217,7 @@
 
 | ファイル | 字数 |
 | :--- | ---: |
-| `CLAUDE.md` | 6514 |
+| `CLAUDE.md` | 6606 |
 | `README.md` | 1087 |
 | `tools/dev/bench_page.js` | 3598 |
 | `tools/dev/bench_wasm.js` | 1646 |
@@ -243,7 +243,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 13691 |
+| `docs/changes/2026-11-29-handover.md` | 14332 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -290,5 +290,5 @@
 | `docs/changes/2026-12-05-impl-stage8a.md` | 3352 |
 | `docs/changes/2026-12-05-preset-review.md` | 19263 |
 | `docs/changes/2026-12-05-profile.md` | 14681 |
-| `docs/changes/2026-12-06-core-physics-audit.md` | 21418 |
-| `docs/changes/2026-12-06-core-physics-sources.md` | 5712 |
+| `docs/changes/2026-12-06-core-physics-audit.md` | 27131 |
+| `docs/changes/2026-12-06-core-physics-sources.md` | 6794 |
