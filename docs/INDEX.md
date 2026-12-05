@@ -288,4 +288,4 @@
 | `docs/changes/2026-12-05-impl-stage7b.md` | 7438 |
 | `docs/changes/2026-12-05-impl-stage8a.md` | 1558 |
 | `docs/changes/2026-12-05-preset-review.md` | 19263 |
-| `docs/changes/2026-12-05-profile.md` | 7482 |
+| `docs/changes/2026-12-05-profile.md` | 9006 |
