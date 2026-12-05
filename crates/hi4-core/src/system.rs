@@ -298,8 +298,141 @@ struct Volume {
     warm_eq: Warm,
 }
 
+/// 管にさせる仕事（段の番号と刻み，反応の段の刻み）．
+#[derive(Clone, Copy)]
+enum PipeWork {
+    Stage(usize, f64),
+    React(f64),
+}
+
+/// 試作：管を並べて進めるための，作業用のスレッドの組（ネイティブだけ．WASM では使わない）．
+/// 管は 1 つの段の中で互いに独立なので，管ごとの計算は 1 本のときと同じ（結果はスレッドの数に依らない）．
+/// 管の持ち主をスレッドへ渡して，進めた後に返してもらう（参照を渡さないので，安全でないコードは要らない）．
+#[cfg(not(target_arch = "wasm32"))]
+mod pool {
+    use crate::pipe::{Error, Pipe};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    /// 管にさせる仕事：RK の段（番号と刻み），反応の段（刻み）．
+    #[derive(Clone, Copy)]
+    pub enum Work {
+        Stage(usize, f64),
+        React(f64),
+    }
+
+    pub fn run_one(w: Work, p: &mut Pipe) -> Result<(), Error> {
+        match w {
+            Work::Stage(s, dt) => p.stage(s, dt),
+            Work::React(dt) => p.finish_react(dt),
+        }
+    }
+
+    type Job = (Work, Vec<(usize, Pipe)>);
+    type Done = Vec<(usize, Pipe, Result<(), Error>)>;
+
+    pub struct Pool {
+        tx: Vec<Sender<Job>>,
+        rx: Vec<Receiver<Done>>,
+        /// 組ごとの管の番号（組 0 は呼んだスレッドが進める）
+        pub groups: Vec<Vec<usize>>,
+    }
+
+    impl Pool {
+        /// `n` 組に，セルの数が均等に近くなるように管を分ける（大きい管から，いちばん軽い組へ）．
+        pub fn new(n: usize, cells: &[usize]) -> Self {
+            let n = n.clamp(1, cells.len().max(1));
+            let mut order: Vec<usize> = (0..cells.len()).collect();
+            order.sort_by(|&a, &b| cells[b].cmp(&cells[a]).then(a.cmp(&b)));
+            let mut groups = vec![Vec::new(); n];
+            let mut load = vec![0usize; n];
+            for i in order {
+                let g = (0..n).min_by_key(|&g| (load[g], g)).unwrap_or(0);
+                groups[g].push(i);
+                load[g] += cells[i];
+            }
+            for g in groups.iter_mut() {
+                g.sort_unstable();
+            }
+            let (mut tx, mut rx) = (Vec::new(), Vec::new());
+            for _ in 1..n {
+                let (jt, jr) = channel::<Job>();
+                let (dt, dr) = channel::<Done>();
+                std::thread::spawn(move || {
+                    // 仕事を待つ：段は数百 µs ごとに来るので，しばらくは回って待つ（眠ると，起こすのに段 1 つ分ほどかかる）．長く来なければ眠る
+                    let mut idle = 0u32;
+                    loop {
+                        let job = match jr.try_recv() {
+                            Ok(j) => j,
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                idle += 1;
+                                if idle < 2_000_000 {
+                                    std::hint::spin_loop();
+                                    continue;
+                                }
+                                match jr.recv() {
+                                    Ok(j) => j,
+                                    Err(_) => break,
+                                }
+                            }
+                        };
+                        idle = 0;
+                        let (w, v) = job;
+                        let out: Done = v
+                            .into_iter()
+                            .map(|(i, mut p)| {
+                                let r = run_one(w, &mut p);
+                                (i, p, r)
+                            })
+                            .collect();
+                        if dt.send(out).is_err() {
+                            break;
+                        }
+                    }
+                });
+                tx.push(jt);
+                rx.push(dr);
+            }
+            Pool { tx, rx, groups }
+        }
+
+        /// 全部の管に同じ仕事をさせる．結果は管の番号の順．
+        pub fn run(&self, pipes: &mut Vec<Pipe>, w: Work) -> Vec<Result<(), Error>> {
+            let n = pipes.len();
+            let mut slots: Vec<Option<Pipe>> = std::mem::take(pipes).into_iter().map(Some).collect();
+            for (g, idx) in self.groups.iter().enumerate().skip(1) {
+                let job: Vec<(usize, Pipe)> = idx.iter().map(|&i| (i, slots[i].take().expect("管"))).collect();
+                self.tx[g - 1].send((w, job)).expect("作業用のスレッド");
+            }
+            let mut res: Vec<Result<(), Error>> = (0..n).map(|_| Ok(())).collect();
+            for &i in &self.groups[0] {
+                res[i] = run_one(w, slots[i].as_mut().expect("管"));
+            }
+            for r in &self.rx {
+                // 結果を待つ：回って待つ（すぐ来る）
+                let done = loop {
+                    match r.try_recv() {
+                        Ok(d) => break d,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => std::hint::spin_loop(),
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => panic!("作業用のスレッドが止まった"),
+                    }
+                };
+                for (i, p, e) in done {
+                    slots[i] = Some(p);
+                    res[i] = e;
+                }
+            }
+            *pipes = slots.into_iter().map(|p| p.expect("管")).collect();
+            res
+        }
+    }
+}
+
 /// 管と容積の系．
 pub struct System {
+    /// 試作：管を並べて進めるスレッドの組（`set_threads` で作る．無ければ 1 本ずつ）
+    #[cfg(not(target_arch = "wasm32"))]
+    pool: Option<pool::Pool>,
     pipes: Vec<Pipe>,
     links: Vec<[Link; 2]>,
     vols: Vec<Volume>,
@@ -834,7 +967,10 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default(), integ: f64::NAN }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, split: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System {
+            #[cfg(not(target_arch = "wasm32"))]
+            pool: None,
+            pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default(), integ: f64::NAN }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, split: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         for (t, sc) in s.turbs.iter_mut().zip(scrolls) {
             t.scroll = sc;
         }
@@ -1411,6 +1547,35 @@ impl System {
         Ok(())
     }
 
+    /// 試作：管を並べて進めるスレッドの数を決める（1 以下なら 1 本ずつ．ネイティブだけ．結果はスレッドの数に依らない）．
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_threads(&mut self, n: usize) {
+        let cells: Vec<usize> = self.pipes.iter().map(|p| p.n()).collect();
+        self.pool = (n > 1).then(|| pool::Pool::new(n, &cells));
+    }
+
+    /// 全部の管に同じ仕事（段，反応の段）をさせる．誤りがあれば，番号がいちばん小さい管のものを返す．
+    fn pipes_all(&mut self, w: PipeWork) -> Option<(usize, crate::pipe::Error)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pool) = self.pool.as_ref() {
+            let pw = match w {
+                PipeWork::Stage(s, dt) => pool::Work::Stage(s, dt),
+                PipeWork::React(dt) => pool::Work::React(dt),
+            };
+            return pool.run(&mut self.pipes, pw).into_iter().enumerate().find_map(|(i, r)| r.err().map(|e| (i, e)));
+        }
+        for i in 0..self.pipes.len() {
+            let r = match w {
+                PipeWork::Stage(s, dt) => self.pipes[i].stage(s, dt),
+                PipeWork::React(dt) => self.pipes[i].finish_react(dt),
+            };
+            if let Err(e) = r {
+                return Some((i, e));
+            }
+        }
+        None
+    }
+
     fn abort_all(&mut self, e: SystemError) -> SystemError {
         let n = self.pipes.len();
         self.abort_begun(e, n)
@@ -1790,10 +1955,11 @@ impl System {
             if let Err((pipe, cell)) = self.loss_boundary_chem() {
                 return Err(self.abort_all(SystemError::Pipe { pipe, error: Error::NonPhysical { cell, time: self.t } }));
             }
+            // 管の段（管どうしは独立）を先に全部進め，その後で，管の番号の順に流束を容積と気筒へ配る
+            if let Some((i, error)) = self.pipes_all(PipeWork::Stage(s, dt)) {
+                return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
+            }
             for i in 0..self.pipes.len() {
-                if let Err(error) = self.pipes[i].stage(s, dt) {
-                    return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
-                }
                 // 損失の内訳：大気につないだ管端の面の流束を積む（外へ出る向きが正．S-29 の手順 3 の 7）
                 if let Some(l) = self.loss.as_mut() {
                     for &(pi, left, e_out) in l.chem.iter().filter(|x| x.0 == i) {
@@ -1959,10 +2125,8 @@ impl System {
             c.made = [0.0; 2];
         }
         // 失敗しうる部分を全部の管で済ませてから，時刻を進める（途中で止めても，どの管も時刻が進んでいない）
-        for i in 0..self.pipes.len() {
-            if let Err(error) = self.pipes[i].finish_react(dt) {
-                return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
-            }
+        if let Some((i, error)) = self.pipes_all(PipeWork::React(dt)) {
+            return Err(self.abort_all(SystemError::Pipe { pipe: i, error }));
         }
         for p in self.pipes.iter_mut() {
             p.advance(dt);

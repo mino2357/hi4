@@ -59,6 +59,10 @@ fn main() {
         e.catalyst = None;
     }
     let mut s = e.build().expect("標準の設定");
+    // 試作：環境変数 HI4_THREADS で，管を並べて進めるスレッドの数
+    if let Some(n) = std::env::var("HI4_THREADS").ok().and_then(|v| v.parse().ok()) {
+        s.set_threads(n);
+    }
     let period = 4.0 * std::f64::consts::PI / (rpm * std::f64::consts::PI / 30.0);
     let cells: usize = (0..s.n_pipes()).map(|i| s.pipe(i).n()).sum();
     let t0 = Instant::now();

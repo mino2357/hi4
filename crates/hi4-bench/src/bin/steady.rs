@@ -16,7 +16,18 @@ fn main() {
     e.intake_psi = psi;
     e.losses = true;
     let vd = PI * e.cylinder.geom.bore.powi(2) * e.cylinder.geom.stroke;
-    let mut s = e.build().expect("標準の設定");
+    // 試作：環境変数 HI4_CFL で，全部の管の CFL 数を変える（既定は 0.5）
+    let mut parts = e.parts().expect("標準の設定");
+    if let Some(c) = std::env::var("HI4_CFL").ok().and_then(|v| v.parse::<f64>().ok()) {
+        for (cfg, _) in parts.pipes.iter_mut() {
+            cfg.cfl = c;
+        }
+    }
+    let mut s = hi4_core::System::build(parts).expect("標準の設定");
+    // 試作：環境変数 HI4_THREADS で，管を並べて進めるスレッドの数
+    if let Some(n) = std::env::var("HI4_THREADS").ok().and_then(|v| v.parse().ok()) {
+        s.set_threads(n);
+    }
     let period = 4.0 * PI / (rpm * PI / 30.0);
     let t0 = Instant::now();
     println!("cycle,p_surge_kPa,a_wg_ratio,n_tc_krpm,ign_deg,theta50_deg,ik_max,bmep_MPa,e_fuel_J");
@@ -42,5 +53,6 @@ fn main() {
             r.e_fuel
         );
     }
+    eprintln!("ステップ {}，", s.steps());
     eprintln!("{cycles} サイクル：{:.1} s（1 サイクル {:.2} s）", t0.elapsed().as_secs_f64(), t0.elapsed().as_secs_f64() / cycles as f64);
 }
