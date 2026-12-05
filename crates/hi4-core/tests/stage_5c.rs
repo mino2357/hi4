@@ -63,7 +63,7 @@ impl Mock {
 }
 
 fn boost(p_target: f64, on: bool) -> Option<BoostControl> {
-    Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target, a_max: BoostControl::A_MAX, k_wg: BoostControl::K_WG, on })
+    Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target, a_max: BoostControl::A_MAX, k_wg: BoostControl::K_WG, on, k_p: 0.0, psi_wg: 0.0, throttle: None })
 }
 
 /// K-13（E-S01）：軸の起動と停止．ω = 0 から，タービンに流れがある系で回り始める（右辺はゼロ除算をせず有限で正）．ω = 0 のタービンのトルクは E-S01 の極限の値．
@@ -304,9 +304,9 @@ fn k15_turbo_config_errors() {
     assert!(!ok(&|p| p.shafts[0].eta_m = 1.1));
     assert!(!ok(&|p| p.shafts[0].omega0 = -1.0));
     assert!(!ok(&|p| p.shafts.push(p.shafts[0])));
-    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target: 0.0, a_max: 1e-4, k_wg: 0.5, on: true })));
-    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 9, valve2: None, p_target: 1e5, a_max: 1e-4, k_wg: 0.5, on: true })));
-    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target: 1e5, a_max: 1e-4, k_wg: -0.5, on: true })));
+    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target: 0.0, a_max: 1e-4, k_wg: 0.5, on: true, k_p: 0.0, psi_wg: 0.0, throttle: None })));
+    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 9, valve2: None, p_target: 1e5, a_max: 1e-4, k_wg: 0.5, on: true, k_p: 0.0, psi_wg: 0.0, throttle: None })));
+    assert!(!ok(&|p| p.boost = Some(BoostControl { volume: 2, valve: 2, valve2: None, p_target: 1e5, a_max: 1e-4, k_wg: -0.5, on: true, k_p: 0.0, psi_wg: 0.0, throttle: None })));
     assert!(!ok(&|p| {
         p.boost = boost(1e5, true);
         p.engine = None;

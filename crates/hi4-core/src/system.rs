@@ -502,6 +502,8 @@ struct BoostRt {
     acc: [f64; 2],
     acc0: [f64; 2],
     series: std::collections::VecDeque<crate::turbo::BoostRecord>,
+    /// 積分の状態 $A_I$（E-B02．初めはウェイストゲートの面積）
+    integ: f64,
 }
 
 /// タービンの状態（S-21．状態量は持たない）：瞬時の値と入口の平衡の手がかり．
@@ -612,8 +614,8 @@ impl System {
         }
         if let Some(b) = boost {
             let pos = |x: f64| x > 0.0 && x.is_finite();
-            if !(b.volume < volumes.len() && b.valve < valves.len() && pos(b.p_target) && pos(b.a_max) && b.k_wg >= 0.0 && b.k_wg.is_finite() && engine.is_some()) {
-                return Err(SystemError::Config("過給圧の制御：サージタンクの容積と弁の番号，目標と面積の最大は正で有限，ゲインは 0 以上の有限，機関が要る"));
+            if !(b.volume < volumes.len() && b.valve < valves.len() && pos(b.p_target) && pos(b.a_max) && b.k_wg >= 0.0 && b.k_wg.is_finite() && b.k_p >= 0.0 && b.k_p.is_finite() && (0.0..=1.0).contains(&b.psi_wg) && b.throttle.is_none_or(|(p, _)| p < pipes.len()) && engine.is_some()) {
+                return Err(SystemError::Config("過給圧の制御：サージタンクの容積と弁の番号，目標と面積の最大は正で有限，ゲインは 0 以上の有限，下限は 0 から 1，スロットルの管端，機関が要る"));
             }
         }
         if let Some(m) = throttle {
@@ -832,7 +834,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, split: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default(), integ: f64::NAN }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, split: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         for (t, sc) in s.turbs.iter_mut().zip(scrolls) {
             t.scroll = sc;
         }
@@ -1500,6 +1502,7 @@ impl System {
         if let Some(e) = &self.stopped {
             return Err(e.clone());
         }
+        crate::probe::at(crate::probe::PREPARE);
         // 容積，合流部，積算の写しを先に取る（管の begin_step が途中で失敗しても戻せるように）
         for v in self.vols.iter_mut() {
             v.q0 = v.q;
@@ -1627,6 +1630,7 @@ impl System {
                 }
             }
         }
+        crate::probe::at(crate::probe::PIPE_BEGIN);
         for i in 0..self.pipes.len() {
             match self.pipes[i].begin_step() {
                 Ok(d) => dt = dt.min(d),
@@ -1634,6 +1638,7 @@ impl System {
                 Err(error) => return Err(self.abort_begun(SystemError::Pipe { pipe: i, error }, i)),
             }
         }
+        crate::probe::at(crate::probe::CYL_RATE);
         let theta_start = self.theta();
         let omega = self.omega();
         self.rot0 = self.rot;
@@ -1688,17 +1693,20 @@ impl System {
                     *psi = crate::turbo::throttle_psi(&m, ts);
                 }
             }
+            crate::probe::at(crate::probe::VOLUMES);
             // (a) 容積と気筒の原始の量，(b) 管端の容器の値
             if let Err(i) = self.volume_states() {
                 let name = self.vols[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
             self.connect();
+            crate::probe::at(crate::probe::CYL_STATE);
             if let Err(i) = self.cylinder_states(th_s, om_s) {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
             self.rotation_rates(th_s, om_s, wgt, dt);
+            crate::probe::at(crate::probe::SENSOR);
             // A/F センサ：その段のセルの気体から右辺を求め，換算した当量比を段の重みで積む（S-18 の手順 4，7）
             let mut sens = std::mem::take(&mut self.sens);
             let mut bad = None;
@@ -1730,6 +1738,7 @@ impl System {
                     }
                 }
             }
+            crate::probe::at(crate::probe::CYL_RATE);
             let en = self.engine;
             for i in 0..self.cyls.len() {
                 let c = &mut self.cyls[i];
@@ -1755,6 +1764,7 @@ impl System {
                     return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
                 }
             }
+            crate::probe::at(crate::probe::JUNCTION);
             // 合流部を解き，枝の管端の解を管に渡す（S-06）
             for jn in 0..self.juncs.len() {
                 if let Err(error) = self.juncs[jn].solve(&mut self.pipes, &self.gas, &self.real) {
@@ -1762,6 +1772,7 @@ impl System {
                     return Err(self.abort_all(SystemError::Junction { name, error, time: self.t }));
                 }
             }
+            crate::probe::at(crate::probe::TURBO);
             for v in self.vols.iter_mut() {
                 v.k = [0.0; NQ];
                 if let Some(w) = v.cfg.wall {
@@ -1869,6 +1880,7 @@ impl System {
                     }
                 }
             }
+            crate::probe::at(crate::probe::CYL_RATE);
             for c in self.cyls.iter_mut() {
                 for j in 0..NQC {
                     c.q[j] = a * c.q0[j] + b * (c.q[j] + dt * c.k[j]);
@@ -1901,6 +1913,7 @@ impl System {
                 }
             }
         }
+        crate::probe::at(crate::probe::VOLUMES);
         if let Err(i) = self.volume_states() {
             let name = self.vols[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
@@ -1914,6 +1927,7 @@ impl System {
             let name = self.cyls[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
         }
+        crate::probe::at(crate::probe::REACT);
         // 反応の段（S-04 の手順 4．容積は E-R11，E-R12．気筒の既燃部は E-R10．S-09 の手順 5）
         if self.reactions {
             if let Err(i) = self.react_volumes(dt) {
@@ -1953,6 +1967,7 @@ impl System {
         for p in self.pipes.iter_mut() {
             p.advance(dt);
         }
+        crate::probe::at(crate::probe::RECORD);
         self.t += dt;
         self.steps += 1;
         let _ = omega;
@@ -2013,7 +2028,17 @@ impl System {
                         a += self.valves[v2].area;
                     }
                     if bc.c.on {
-                        a = crate::turbo::wastegate_update(a, &bc.c, p_boost); // E-B02
+                        if bc.integ.is_nan() {
+                            bc.integ = a;
+                        }
+                        // スロットルの開口の比（区切りの時点の値．管端が無ければ 1）
+                        let psi = bc.c.throttle.map_or(1.0, |(p, left)| match &self.links[p][if left { 0 } else { 1 }] {
+                            Link::Volume { psi, .. } => *psi,
+                            Link::Fixed(e) => e.psi,
+                            _ => 1.0,
+                        });
+                        bc.integ = crate::turbo::wastegate_update(bc.integ, &bc.c, p_boost, psi); // E-B02
+                        a = crate::turbo::wastegate_area(bc.integ, &bc.c, p_boost, psi); // E-B03
                         match bc.c.valve2 {
                             // twin-scroll：2 つを同じ面積で（S-24 の手順 7 の 2）
                             Some(v2) => {
@@ -2061,6 +2086,7 @@ impl System {
                 self.ex_next += crate::engine::CYCLE;
             }
         }
+        crate::probe::at(crate::probe::OUTSIDE);
         Ok(dt)
     }
 
@@ -2242,6 +2268,10 @@ impl System {
         let side = |s: &VolumeState| crate::turbo::Side { p: s.p, t: s.t, r: s.r, gamma: s.gamma };
         let m = crate::turbo::valve_flow(v.area, side(&self.vols[v.a].st), side(&self.vols[v.b].st)); // E-TH03
         Some((r.open, m, r.n[0], r.n[1]))
+    }
+    /// 過給圧の制御の積分の状態 $A_I$（E-B02．制御が無いか，まだ 1 回も更新していなければ None）．
+    pub fn boost_integral(&self) -> Option<f64> {
+        self.boost.as_ref().map(|b| b.integ).filter(|x| !x.is_nan())
     }
     /// 過給圧の制御の設定（無ければ None）．
     pub fn boost_control(&self) -> Option<crate::turbo::BoostControl> {

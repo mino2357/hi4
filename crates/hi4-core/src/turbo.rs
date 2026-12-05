@@ -474,17 +474,37 @@ pub struct BoostControl {
     pub a_max: f64,
     pub k_wg: f64,
     pub on: bool,
+    /// 比例のゲイン $k_p$（既定 0＝積分だけ．E-B03）
+    pub k_p: f64,
+    /// 過給圧の制御を働かせる，スロットルの開口の比の下限 $\psi_{wg}$（既定 0＝いつも制御する．E-B02，E-B03）と，スロットルの管端（管の番号と，左の端か．`None` なら開口の比を 1 とみなす）
+    pub psi_wg: f64,
+    pub throttle: Option<(usize, bool)>,
 }
 
 impl BoostControl {
     pub const P_TARGET: f64 = 150.0e3;
     pub const A_MAX: f64 = 3.0e-4;
     pub const K_WG: f64 = 0.5;
+    /// 積分だけの制御（比例のゲイン 0，下限 0）の設定．
+    pub fn integral(volume: usize, valve: usize, valve2: Option<usize>, p_target: f64, a_max: f64, k_wg: f64, on: bool) -> Self {
+        BoostControl { volume, valve, valve2, p_target, a_max, k_wg, on, k_p: 0.0, psi_wg: 0.0, throttle: None }
+    }
 }
 
-/// E-B02：ウェイストゲートの面積の 1 サイクル分の更新（上下限で切る．切った値を状態にする）．
-pub fn wastegate_update(a: f64, c: &BoostControl, p_boost: f64) -> f64 {
-    (a + c.k_wg * c.a_max * (p_boost - c.p_target) / c.p_target).clamp(0.0, c.a_max) // E-B02
+/// E-B02：ウェイストゲートの面積の，積分の状態の 1 サイクル分の更新（上下限で切る．切った値を状態にする）．スロットルの開口の比 `psi` が下限より小さければ動かさない．
+pub fn wastegate_update(a_i: f64, c: &BoostControl, p_boost: f64, psi: f64) -> f64 {
+    if psi < c.psi_wg {
+        return a_i; // E-B02
+    }
+    (a_i + c.k_wg * c.a_max * (p_boost - c.p_target) / c.p_target).clamp(0.0, c.a_max) // E-B02
+}
+
+/// E-B03：ウェイストゲートの面積（更新した後の積分の状態 `a_i` に，比例の項を足す）．スロットルの開口の比 `psi` が下限より小さければ開け切る．
+pub fn wastegate_area(a_i: f64, c: &BoostControl, p_boost: f64, psi: f64) -> f64 {
+    if psi < c.psi_wg {
+        return c.a_max; // E-B03
+    }
+    (a_i + c.k_p * c.a_max * (p_boost - c.p_target) / c.p_target).clamp(0.0, c.a_max) // E-B03
 }
 
 /// 1 サイクルの記録（S-22 の手順 2，4）：過給圧 $\bar p_{boost}$（E-B01），区切りで更新した後のウェイストゲートの面積，区切りの軸の角速度（軸が無ければ NaN）．

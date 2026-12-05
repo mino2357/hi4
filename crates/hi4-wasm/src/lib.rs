@@ -179,17 +179,9 @@ pub fn bench_engine(ncyl: usize, n: usize, real: bool, fire: u8) -> hi4_core::Sy
 
 /// 4 気筒の既定の系（S-13 の寸法，6 成分の気体，反応あり，回転数は一定，全負荷）．`turbo` なら過給の系（S-22 の既定）．
 pub fn inline4_default(rpm: f64, turbo: bool) -> hi4_core::Inline4 {
-    use hi4_core::{CamPhase, Combustion, CylinderConfig, CylinderWall, Dynamics, Dyno, Geometry, IgnitionControl, Inline4, Injection, TurboSetup, Valve};
-    let valve = |o: f64, l: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: l, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
-    let comb = Combustion { control: Some(IgnitionControl::default()), ..Default::default() };
-    let c = CylinderConfig { name: "気筒".into(), geom: Geometry { bore: 0.086, stroke: 0.086, rod: 0.1435, cr: 10.0 }, offset: 0.0, intake: valve(350.0, 0.009, 0.033), exhaust: valve(140.0, 0.009, 0.028), combustion: Some(comb), wall: Some(CylinderWall::default()), injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }) };
-    let mut e = Inline4::new(c, Y_AIR, Some(RealGas::default()));
+    // 標準の設定（S-31）．回転数だけをここで決める
+    let mut e = if turbo { hi4_core::Inline4::standard_turbo() } else { hi4_core::Inline4::standard_na() };
     e.rpm = rpm;
-    e.reactions = true;
-    e.dynamics = Some(Dynamics::new(Dyno::Fixed));
-    if turbo {
-        e.turbo = Some(TurboSetup::default());
-    }
     e
 }
 

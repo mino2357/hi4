@@ -42,6 +42,29 @@ impl Default for Egr {
     }
 }
 
+/// 触媒の担体（S-31 の手順 5．既定は S-27 の担体）：置く位置（その管の左の端からの距離 [m]），長さ [m]，前面の径 [m]，水力直径 [m]，セルの数，前後の容積 [m³]，初めの担体の温度 [K]．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Catalyst {
+    pub position: f64,
+    pub length: f64,
+    pub d_front: f64,
+    pub d_h: f64,
+    pub cells: usize,
+    pub v_cone: f64,
+    pub t0: f64,
+}
+
+impl Catalyst {
+    /// 既定の担体を，`position` に置く（長さ 0.1 m，前面の径 105 mm，水力直径 1.1 mm，セル 5 個＝幅 20 mm，前後の容積 0.3 L，初め 900 K）．
+    pub fn at(position: f64) -> Self {
+        Catalyst { position, length: 0.1, d_front: 0.105, d_h: 1.1e-3, cells: 5, v_cone: 0.3e-3, t0: 900.0 }
+    }
+    fn valid(&self) -> bool {
+        let pos = |x: f64| x > 0.0 && x.is_finite();
+        pos(self.position) && pos(self.length) && pos(self.d_front) && pos(self.d_h) && self.cells >= 3 && pos(self.v_cone) && pos(self.t0)
+    }
+}
+
 /// 4 気筒の系の設定（S-13 の手順 2．既定の寸法は推定．実機に合わせ込まない）．
 #[derive(Clone, Debug)]
 pub struct Inline4 {
@@ -90,6 +113,12 @@ pub struct Inline4 {
     pub losses: bool,
     /// 仕事で見た損失の分解を入れる（S-30．既定は切．`losses` と回転数が一定の運転が要る）
     pub loss_split: bool,
+    /// すべての管に摩擦を入れる（S-31．倍率 1，円管．既定は切）
+    pub friction: bool,
+    /// 排気の枝管，集合管，尾管の壁の熱（S-31．壁温 [K] に固定，倍率 1．既定は無し）
+    pub exhaust_wall: Option<f64>,
+    /// 触媒の担体（S-31 の手順 5．NA は集合管，過給は尾管に置く．既定は無し）
+    pub catalyst: Option<Catalyst>,
 }
 
 /// 4 気筒の系の過給の設定（S-22 の手順 3，4，6．既定は推定）．
@@ -105,6 +134,9 @@ pub struct TurboSetup {
     pub p_target: f64,
     pub k_wg: f64,
     pub control: bool,
+    /// 比例のゲイン $k_p$（既定 0）と，過給圧の制御を働かせるスロットルの開口の比の下限 $\psi_{wg}$（既定 0．E-B02，E-B03）
+    pub k_p: f64,
+    pub psi_wg: f64,
     /// 簡易計算の機関の側の量（体積効率，タービンの入口の温度 [K]）
     pub eta_v: f64,
     pub t03: f64,
@@ -209,6 +241,8 @@ impl Default for TurboSetup {
             a_wg_max: crate::turbo::BoostControl::A_MAX,
             p_target: crate::turbo::BoostControl::P_TARGET,
             k_wg: crate::turbo::BoostControl::K_WG,
+            k_p: 0.0,
+            psi_wg: 0.0,
             control: true,
             eta_v: 0.95,
             t03: 1100.0,
@@ -228,6 +262,39 @@ impl Default for TurboSetup {
 }
 
 impl Inline4 {
+    /// 標準の設定（S-31）の NA：G-05 の寸法，燃焼の定数，点火の制御，高負荷の増量，管の摩擦，排気の壁，触媒の担体．回転数と吸気の開口の比は，返った設定で変える．
+    pub fn standard_na() -> Self {
+        use crate::{CamPhase, Combustion, CylinderWall, Geometry, IgnitionControl, Injection, Valve};
+        let valve = |open: f64, d_v: f64| Valve { theta_o: open.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
+        let comb = Combustion { c_b: 9.5, c_d: 1.4, control: Some(IgnitionControl { margin: 0.9, ..Default::default() }), ..Default::default() };
+        let c = CylinderConfig {
+            name: "気筒".into(),
+            geom: Geometry { bore: 0.084, stroke: 0.090, rod: 0.145, cr: 10.0 },
+            offset: 0.0,
+            intake: valve(350.0, 0.033),
+            exhaust: valve(140.0, 0.028),
+            combustion: Some(comb),
+            wall: Some(CylinderWall::default()),
+            injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }),
+        };
+        let mut e = Inline4::new(c, Y_AIR, Some(RealGas::default()));
+        e.reactions = true;
+        e.dynamics = Some(crate::system::Dynamics::new(crate::system::Dyno::Fixed));
+        e.exhaust_limit = Some(crate::system::ExhaustLimit::new(1.0));
+        e.friction = true;
+        e.exhaust_wall = Some(900.0);
+        e.catalyst = Some(Catalyst::at(0.5));
+        e
+    }
+
+    /// 標準の設定（S-31）の過給：NA の設定に，過給機（S-22 の既定），インタークーラ，過給圧の制御（比例 2，積分 0.2，下限 1），簡易計算の排気の温度 1250 K．触媒は尾管．
+    pub fn standard_turbo() -> Self {
+        let mut e = Self::standard_na();
+        e.turbo = Some(TurboSetup { intercooler: Some(Intercooler::default()), t03: 1250.0, k_p: 2.0, k_wg: 0.2, psi_wg: 1.0, ..Default::default() });
+        e.catalyst = Some(Catalyst::at(0.3));
+        e
+    }
+
     /// 既定の寸法の系（S-13 の手順 2）．気筒は `cylinder`（段階 3 と同じ形のひな形を渡す）．
     pub fn new(cylinder: CylinderConfig, y_intake: [f64; NY], real: Option<RealGas>) -> Self {
         let d = |length: f64, diameter: f64| Duct { length, diameter };
@@ -259,6 +326,9 @@ impl Inline4 {
             throttle_move: None,
             losses: false,
             loss_split: false,
+            friction: false,
+            exhaust_wall: None,
+            catalyst: None,
         }
     }
 
@@ -281,6 +351,56 @@ impl Inline4 {
         self.exhaust_branches.iter_mut().for_each(s);
         s(&mut self.exhaust_pipe);
         self
+    }
+
+    /// 排気の管（番号の範囲）に壁の熱を入れる（S-31．壁温は一定，倍率 1）．
+    fn exhaust_heat(&self, pipes: &mut [(PipeConfig, Vec<Prim>)], range: impl Iterator<Item = usize>) -> Result<(), SystemError> {
+        let Some(tw) = self.exhaust_wall else { return Ok(()) };
+        if !(tw > 0.0 && tw.is_finite()) {
+            return Err(SystemError::Config("排気の管の壁温は正で有限"));
+        }
+        for i in range {
+            pipes[i].0.heat = Some(crate::wall::Heat { kh: 1.0, tw });
+        }
+        Ok(())
+    }
+
+    /// 触媒の担体を，管 `idx` の途中に入れる（S-31 の手順 5）：管 `idx` を位置までに縮め，前の容積，担体の管，後の容積，残りの管を足す（管と容積は最後に足す．番号は変わらない）．
+    fn insert_catalyst(&self, pipes: &mut Vec<(PipeConfig, Vec<Prim>)>, volumes: &mut Vec<(VolumeConfig, VolumeInit)>, links: &mut Vec<[Link; 2]>, idx: usize, cat: &Catalyst) -> Result<(), SystemError> {
+        let (orig, init) = pipes[idx].clone();
+        let (len, d) = (orig.dx.iter().sum::<f64>(), orig.diam[0]);
+        let rest = len - cat.position - cat.length;
+        if !(cat.valid() && rest > 0.0) {
+            return Err(SystemError::Config("触媒の担体：位置と長さは管の中，寸法と容積と温度は正で有限，セルは 3 以上"));
+        }
+        let part = |length: f64| -> (PipeConfig, Vec<Prim>) {
+            let n = ((length / self.dx).round() as usize).max(3);
+            let mut c = PipeConfig::uniform(orig.gas, n, length, d);
+            c.real = orig.real.clone();
+            c.reactions = orig.reactions;
+            c.friction = orig.friction;
+            c.heat = orig.heat;
+            (c, vec![init[0]; n])
+        };
+        let a_front = 0.25 * PI * cat.d_front * cat.d_front;
+        let mm = crate::wall::MonoMass::new(a_front);
+        let mut mono = PipeConfig::monolith(orig.gas, cat.cells, cat.length, a_front, mm.ofa, cat.d_h);
+        mono.real = orig.real.clone();
+        mono.reactions = orig.reactions;
+        mono.heat = Some(crate::wall::Heat { kh: 1.0, tw: cat.t0 });
+        mono.mono_mass = Some(mm);
+        let (v_in, v_out) = (volumes.len(), volumes.len() + 1);
+        let vi = VolumeInit { p: init[0].p, t: self.t_atm, y: init[0].y };
+        volumes.push((VolumeConfig { name: "触媒の前".into(), volume: cat.v_cone, wall: None }, vi));
+        volumes.push((VolumeConfig { name: "触媒の後".into(), volume: cat.v_cone, wall: None }, vi));
+        let end = links[idx][1];
+        pipes[idx] = part(cat.position);
+        links[idx][1] = Link::Volume { index: v_in, psi: 1.0 };
+        pipes.push((mono, vec![init[0]; cat.cells]));
+        links.push([Link::Volume { index: v_in, psi: 1.0 }, Link::Volume { index: v_out, psi: 1.0 }]);
+        pipes.push(part(rest));
+        links.push([Link::Volume { index: v_out, psi: 1.0 }, end]);
+        Ok(())
     }
 
     fn density(&self, p: f64, t: f64, y: &[f64; NY]) -> f64 {
@@ -332,6 +452,7 @@ impl Inline4 {
             let mut c = PipeConfig::uniform(Gas::air(), n, duct.length, duct.diameter);
             c.real = self.real.clone();
             c.reactions = self.reactions && self.real.is_some();
+            c.friction = self.friction.then_some(crate::wall::Friction { kf: 1.0, f_re: 16.0 });
             let rho = self.density(p, t, y);
             (c, vec![Prim { rho, u: 0.0, p, y: *y }; n])
         };
@@ -393,6 +514,14 @@ impl Inline4 {
                 (c, CylinderInit { p: p * r.powf(1.35), t: t * r.powf(0.35), y: self.y_intake, burned: None })
             })
             .collect();
+        let n_ex = pipes.len() - usize::from(self.egr.is_some());
+        self.exhaust_heat(&mut pipes, 5..n_ex)?;
+        if let Some(cat) = self.catalyst {
+            if self.egr.is_some() {
+                return Err(SystemError::Config("触媒の担体と外部 EGR は組み合わせない（S-31）"));
+            }
+            self.insert_catalyst(&mut pipes, &mut volumes, &mut links, 9, &cat)?;
+        }
         let mut sensors = vec![];
         if let Some((dist, cfg)) = self.sensor {
             let (c, init) = &pipes[9];
@@ -448,9 +577,11 @@ impl Inline4 {
         if self.closed_ends {
             return None;
         }
+        // 触媒の担体があれば，大気の端は最後に足した管の右の端
+        let tail = |plain: usize| if self.catalyst.is_some() { self.parts().map(|p| p.pipes.len() - 1).unwrap_or(plain) } else { plain };
         Some(match self.turbo {
-            Some(_) => [(Self::PIPE_TAIL_TURBO, false), (Self::PIPE_AIR, true)],
-            None => [(if self.egr.is_some() { 10 } else { 9 }, false), (0, true)],
+            Some(_) => [(tail(Self::PIPE_TAIL_TURBO), false), (Self::PIPE_AIR, true)],
+            None => [(tail(if self.egr.is_some() { 10 } else { 9 }), false), (0, true)],
         })
     }
 
@@ -480,6 +611,7 @@ impl Inline4 {
             let mut c = PipeConfig::uniform(Gas::air(), n, duct.length, duct.diameter);
             c.real = self.real.clone();
             c.reactions = self.reactions && self.real.is_some();
+            c.friction = self.friction.then_some(crate::wall::Friction { kf: 1.0, f_re: 16.0 });
             let rho = self.density(p, t, y);
             (c, vec![Prim { rho, u: 0.0, p, y: *y }; n])
         };
@@ -568,6 +700,14 @@ impl Inline4 {
                 (c, CylinderInit { p: p * r.powf(1.35), t: t * r.powf(0.35), y: self.y_intake, burned: None })
             })
             .collect();
+        self.exhaust_heat(&mut pipes, 5..=Self::PIPE_TAIL_TURBO)?;
+        if tc.twin {
+            let k = 12 + usize::from(tc.intercooler.is_some());
+            self.exhaust_heat(&mut pipes, k..=k)?;
+        }
+        if let Some(cat) = self.catalyst {
+            self.insert_catalyst(&mut pipes, &mut volumes, &mut links, Self::PIPE_TAIL_TURBO, &cat)?;
+        }
         let mut sensors = vec![];
         if let Some((dist, cfg)) = self.sensor {
             let pipe = if tc.sensor_downstream { Self::PIPE_TAIL_TURBO } else { 9 };
@@ -614,7 +754,7 @@ impl Inline4 {
             recirc: tc.recirc.map(|(a_max, dp_open, dp_close)| crate::turbo::Recirc { valve: n_wg, up: throttle_vol, st: 0, a_max, dp_open, dp_close }),
             throttle: self.throttle_move.map(|(psi1, t0, t_th)| crate::turbo::ThrottleMove { pipe: 0, left: true, psi0: self.intake_psi, psi1, t0, t_th }),
             shafts: vec![crate::turbo::Shaft { compressor: 0, turbine: 0, i_tc: tc.i_tc, eta_m: tc.eta_m, omega0: w0 }],
-            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control }),
+            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control, k_p: tc.k_p, psi_wg: tc.psi_wg, throttle: Some((0, true)) }),
             intercooler: tc.intercooler.map(|ic| crate::turbo::IcProbe { pipe: Self::PIPE_IC, tank_in: 2, tank_out: 5, tw: ic.tw }),
             ..Default::default()
         })

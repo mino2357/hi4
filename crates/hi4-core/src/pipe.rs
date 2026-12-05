@@ -1032,11 +1032,13 @@ impl Pipe {
     /// SSP-RK3 の段 `s`（0，1，2）：右辺（管端の流束を 1 回だけ求める）と更新と，段の後の原始変数．
     pub fn stage(&mut self, s: usize, dt: f64) -> Result<(), Error> {
         let (a, b, wgt) = SSP_RK3[s];
+        crate::probe::at(crate::probe::PIPE_RHS);
         self.stiff_fric = (0.0, 0);
         self.stiff_wall = (f64::INFINITY, 0);
         if let Err(e) = self.rhs() {
             return Err(self.fail(e));
         }
+        crate::probe::at(crate::probe::PIPE_UPDATE);
         // 源の項の硬さを見る（陽な SSP-RK3 の安定と精度の目安．超えたら値を丸めて続けずに止める）
         let (lf, lw) = (self.stiff_fric.0 * dt, self.stiff_wall.0 / dt);
         self.stiff_seen = (self.stiff_seen.0.max(lf), self.stiff_seen.1.min(lw));

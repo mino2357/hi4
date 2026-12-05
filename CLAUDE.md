@@ -80,6 +80,7 @@ npm run scope -- P-23 D-09      # その番号の作業で読むファイル（-
 npm run index                   # 点検して索引を作り直す
 npm run check                   # 点検と，索引が最新か（CI も同じものを実行する）
 npm run verify                  # 実装の完了の判定（check，照合，clippy，test（test-opt で同時に），WebAssembly の作成）
+npm run profile -- turbo 3000   # 4 気筒（標準の設定）の 1 サイクルの時間の内訳（ほかの計算を止めて 1 本だけで走らせる）
 npm run decide -- 採用 P-02 P-03          # 利用者が決めた採否を記録（採用／不採用／候補）
 npm run decide -- 承認 R-01 R-02          # 利用者が承認した要件を記録（承認／案）
 npm run decide -- 決定 Q-03 "G-05 のまま"  # 利用者が決めた未決の内容を記録
