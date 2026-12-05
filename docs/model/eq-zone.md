@@ -126,3 +126,33 @@ h_u = \frac{U_u + p V_u}{m_u}
 ```math
 x_{b,IVC} = \left.\frac{m_u\,(Y_{ba,u} + Y_{bf,u})}{m_u}\right\rvert_{IVC}
 ```
+
+## 掃気（排気弁から出る気体を，筒内の平均からずらす．設定で入れる．既定は入れない＝すぐに完全に混ざる）
+
+筒内が 1 ゾーンで，排気弁から外へ流れているときだけ．排気弁の管端の「容器」の値（組成と比 enthalpy）を，下の $Y_{ex}$，$h_{ex}$ にする．筒内の質量，成分，エネルギーの釣り合い（E-Z01〜E-Z06）は，管端の面の流束 $\hat F_{end}$ で数えるので，変わらない．$\dot m_{in}$（吸気弁から入る流量），$\dot m_{ex}$（排気弁から出る流量）は，前の段の管端の流束の値．$x_b$ は，筒内の既燃ガスの成分の質量の割合（$Y_k$ の既燃の成分の和），$m$ は筒内の質量．
+
+### E-Z15：既燃ガスを多めに出した組成（$\beta \ge 0$．$\beta = 0$ ですぐに完全に混ざる，$\beta \to \infty$ で完全な置換．$x_b = 0$ か $x_b = 1$ のときは $\tilde Y_k = Y_k$．倍率 $\kappa$ の上限 $m/(\dot m_{ex}\Delta t)$ は，1 ステップに出る既燃ガスが，筒内にある量を超えないため）
+- defines: Yt_ex
+- uses: mY_u m_u beta_sc Fend dt
+
+```math
+\tilde Y_k = \begin{cases} \dfrac{\tilde x_b}{x_b}\,Y_k & k \text{ が既燃の成分} \\[1.5ex] \dfrac{1 - \tilde x_b}{1 - x_b}\,Y_k & k \text{ が未燃の成分} \end{cases} \qquad \tilde x_b = \min(1,\ \kappa\,x_b), \qquad \kappa = \max\!\left(1,\ \min\!\left(1 + \beta,\ \frac{m}{\dot m_{ex}\,\Delta t}\right)\right)
+```
+
+### E-Z16：吸気が混ざらずに抜ける分を足した組成（$0 \le \sigma \le 1$．$\dot m_{in} \le 0$ か $\dot m_{ex} \le 0$ のときは $w = 0$．$Y_{in}$ は吸気弁の管端のセルの組成．3 つ目の上限は，1 ステップに抜ける成分が，筒内にある量を超えないため（$Y_{in,k} \gt 0$ の成分について））
+- defines: Y_ex
+- uses: Yt_ex sigma_sc Y_inv mY_u Fend dt
+
+```math
+Y_{ex,k} = (1 - w)\,\tilde Y_k + w\,Y_{in,k}, \qquad w = \min\!\left(1,\ \sigma\,\frac{\dot m_{in}}{\dot m_{ex}},\ \min_k\frac{m\,Y_k}{\dot m_{ex}\,\Delta t\,Y_{in,k}}\right)
+```
+
+### E-Z17：排気弁から出る気体の比 enthalpy（抜ける分は，吸気弁の管端のセルの比 enthalpy $h_{in}$ のまま出る．筒内で温められない．容器の温度は，$h(T_{ex},\ Y_{ex}) = h_{ex}$ になる $T_{ex}$）
+- defines: h_ex
+- role: 手順
+- uses: Yt_ex Y_ex T_u h_inv
+
+```math
+h_{ex} = (1 - w)\,h(T,\ \tilde Y) + w\,h_{in}
+```
+
