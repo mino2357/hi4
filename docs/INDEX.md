@@ -218,7 +218,7 @@
 | ファイル | 字数 |
 | :--- | ---: |
 | `CLAUDE.md` | 6514 |
-| `README.md` | 372 |
+| `README.md` | 1087 |
 | `tools/dev/bench_page.js` | 3598 |
 | `tools/dev/bench_wasm.js` | 1646 |
 | `tools/dev/decide.js` | 2430 |
