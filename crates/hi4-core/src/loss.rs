@@ -1,4 +1,5 @@
-//! 損失の内訳（`docs/model/eq-performance.md` の E-A09〜E-A16，E-A18〜E-A26．S-29）．
+//! 損失の内訳（`docs/model/eq-performance.md` の E-A09〜E-A16，E-A18〜E-A26．S-29）と，
+//! 仕事で見た損失の分解（`docs/model/eq-lossbreak.md` の E-LB01〜E-LB12．S-30）．
 //!
 //! 系が 1 サイクルに積んだ量（`LossCycle`）から，内訳（`LossRecord`）を作る．系の状態は変えない．
 
@@ -103,4 +104,57 @@ pub fn breakdown(c: &LossCycle, hu_f: f64) -> LossRecord {
         eta_ge: ratio(w_ind, w_ind - w_pump),            // E-A25
         eta_me: ratio(c.w_brake, w_ind),                 // E-A26
     }
+}
+
+/// 組成を凍結し，比熱を一定にした場合の，気筒 1 つの閉じた区間の図示仕事（E-LB04．S-30 の手順 4）：
+/// 吸気弁の閉じの時点の質量 `m`，温度 `t`，$c_v$，$R$ と，体積 `v`（吸気弁の閉じ，上死点，排気弁の開き）から，断熱で上死点まで圧縮し，
+/// 上死点で `e_rel` を体積を変えずに加え，断熱で排気弁の開きの体積まで膨張する．
+pub fn frozen_work(m: f64, t: f64, cv: f64, r: f64, v: [f64; 3], e_rel: f64) -> f64 {
+    stub!();
+    let [v_ivc, v_tdc, v_evo] = v;
+    let g1 = r / cv; // γ − 1
+    let ta = t * (v_ivc / v_tdc).powf(g1);
+    let tb = ta + e_rel / (m * cv);
+    let tc = tb * (v_tdc / v_evo).powf(g1);
+    m * cv * ((t - ta) + (tb - tc)) // E-LB04
+}
+
+/// 仕事で見た損失の分解（S-30 の手順 5）．図示仕事と $E_{rel}$ は 4 気筒の和 [J]．指標は，割る量が正でなければ None．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LossSplit {
+    /// 閉じた区間の図示仕事：実際の解（E-LB01），壁への熱を 0（E-LB02），上死点での瞬間の燃焼（E-LB03），組成を凍結して比熱を一定（E-LB04）
+    pub w_c1: f64,
+    pub w_c3: f64,
+    pub w_c4: f64,
+    pub w_c5: f64,
+    /// 閉じた区間に筒内で出た化学エネルギー $E_{rel}$（E-LB11）
+    pub e_rel: f64,
+    /// 理論サイクルの効率（E-LB09）と，そのときの比熱比（気筒の平均）
+    pub eta_otto: f64,
+    pub gamma: f64,
+    /// 未燃損失（E-LB05），冷却損失（E-LB06），時間損失（E-LB07），実在の気体の損失（E-LB08），弁の時期の分（E-LB12），残り（E-LB10）
+    pub d_ub: Option<f64>,
+    pub d_cool: Option<f64>,
+    pub d_time: Option<f64>,
+    pub d_gas: Option<f64>,
+    pub d_open: Option<f64>,
+    pub d_rest: Option<f64>,
+}
+
+/// 図示仕事の和と，同じサイクルの損失の内訳から，分解の指標を作る．`eps_c` は圧縮比，`gamma` は吸気弁が閉じた時点の比熱比の気筒の平均．
+pub fn split(w: [f64; 4], e_rel: f64, rec: &LossRecord, eps_c: f64, gamma: f64) -> LossSplit {
+    stub!();
+    let [w_c1, w_c3, w_c4, w_c5] = w;
+    let ef = rec.e_fuel;
+    let eta_otto = 1.0 - eps_c.powf(1.0 - gamma); // E-LB09
+    let d_ub = ratio(w_c5, e_rel).zip(ratio(w_c5, ef)).map(|(a, b)| a - b); // E-LB05
+    let d_cool = ratio(w_c3 - w_c1, ef); // E-LB06
+    let d_time = ratio(w_c4 - w_c3, ef); // E-LB07
+    let d_gas = ratio(w_c5 - w_c4, ef); // E-LB08
+    let d_open = ratio(rec.w_ind - rec.w_pump - w_c1, ef); // E-LB12
+    let d_rest = match (rec.eta_comb, rec.eta_ig, d_open, d_cool, d_time, d_gas, d_ub) {
+        (Some(ec), Some(ei), Some(o), Some(c), Some(t), Some(g), Some(u)) => Some(eta_otto - (ec * ei - o + c + t + g + u)), // E-LB10
+        _ => None,
+    };
+    LossSplit { w_c1, w_c3, w_c4, w_c5, e_rel, eta_otto, gamma, d_ub, d_cool, d_time, d_gas, d_open, d_rest }
 }
