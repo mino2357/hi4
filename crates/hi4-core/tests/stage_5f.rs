@@ -35,7 +35,7 @@ fn parts(throttle: Option<ThrottleMove>, recirc: bool, closed: bool) -> SystemPa
         compressors: vec![Compressor { inlet: 1, outlet: 2, cfg: CompressorConfig::default(), omega: w0, mdot0: 0.0 }],
         turbines: vec![Turbine { inlet: 4, inlet2: None, outlet: 5, cfg: TurbineConfig { a_n: 1.75e-4, a_r: 3.5e-4, ..TurbineConfig::default() }, omega: w0 }],
         shafts: vec![Shaft { compressor: 0, turbine: 0, i_tc: Shaft::I_TC, eta_m: Shaft::ETA_M, omega0: w0 }],
-        boost: Some(BoostControl { volume: 3, valve: 2, valve2: None, p_target: 150e3, a_max: BoostControl::A_MAX, k_wg: BoostControl::K_WG, on: true }),
+        boost: Some(BoostControl { volume: 3, valve: 2, valve2: None, p_target: 150e3, a_max: BoostControl::A_MAX, k_wg: BoostControl::K_WG, on: true, k_p: 0.0, psi_wg: 0.0, throttle: None }),
         throttle,
         recirc: recirc.then_some(Recirc { valve: 4, up: 2, st: 3, a_max: Recirc::A_MAX, dp_open: Recirc::DP_OPEN, dp_close: Recirc::DP_CLOSE }),
         engine: Some(en),
@@ -160,5 +160,80 @@ fn k115_throttle_recirc_config_errors() {
     let r = Recirc { valve: 4, up: 2, st: 3, a_max: Recirc::A_MAX, dp_open: Recirc::DP_OPEN, dp_close: Recirc::DP_CLOSE };
     for bad in [Recirc { dp_close: 40e3, ..r }, Recirc { dp_close: 30e3, ..r }, Recirc { dp_close: -1.0, ..r }, Recirc { dp_open: f64::INFINITY, ..r }, Recirc { a_max: 0.0, ..r }, Recirc { a_max: -1e-4, ..r }, Recirc { valve: 9, ..r }, Recirc { up: 9, ..r }] {
         assert!(!ok(&|p| p.recirc = Some(bad)), "設定の誤りを通した：{bad:?}");
+    }
+}
+
+/// 過給圧の制御の設定を変えた速い系（スロットルは管 0 の左の端．開口の比 `psi`）．
+fn pi_parts(psi: f64, f: impl Fn(&mut BoostControl)) -> SystemParts {
+    let mut p = parts(None, false, false);
+    p.links[0][0] = Link::Volume { index: 2, psi };
+    let b = p.boost.as_mut().unwrap();
+    b.throttle = Some((0, true));
+    f(b);
+    p
+}
+
+/// K-145（判定 A）：比例のゲインと下限を 0 にすると，ウェイストゲートの面積が，積分だけの制御の値（前の面積に，過給圧と目標の差の分を足して切った値）にビットまで一致する．
+#[test]
+fn k145_e_b02_e_b03_integral_limit() {
+    let mut s = System::build(pi_parts(1.0, |_| {})).unwrap();
+    for _ in 0..12 {
+        s.step(CYCLE_T).unwrap();
+    }
+    let c = s.boost_control().unwrap();
+    assert_eq!((c.k_p, c.psi_wg), (0.0, 0.0));
+    let rec: Vec<_> = s.boost_series().copied().collect();
+    let (mut a, mut inside) = (0.0f64, 0);
+    for r in &rec {
+        a = (a + c.k_wg * c.a_max * (r.p_boost - c.p_target) / c.p_target).clamp(0.0, c.a_max);
+        assert_eq!(r.a_wg, a, "K-145：積分だけの制御の値と違う");
+        inside += (a > 0.0 && a < c.a_max) as usize;
+    }
+    assert_eq!(s.boost_integral(), Some(a), "K-145：積分の状態が面積と違う");
+    println!("K-145：{} サイクル，面積が端でないサイクル {inside}，最後の面積 {:.3e} m²", rec.len(), a);
+    assert!(inside > 0, "K-145：面積が動く運転になっていない");
+}
+
+/// K-146（判定 A）：スロットルの開口の比が下限より小さいサイクルは，面積が最大で，積分の状態は前のまま．
+/// 面積が端に張り付く運転（比例の項が大きい）でも，積分の状態は 0 と最大の面積の間にある．
+#[test]
+fn k146_e_b02_e_b03_forced_open_and_bounds() {
+    // 絞っている間：開け切り，積分の状態は動かない（初めの面積 0 のまま）
+    let mut s = System::build(pi_parts(0.5, |b| {
+        b.psi_wg = 1.0;
+        b.k_p = 2.0;
+    }))
+    .unwrap();
+    for _ in 0..6 {
+        s.step(CYCLE_T).unwrap();
+    }
+    let c = s.boost_control().unwrap();
+    assert!(s.boost_series().all(|r| r.a_wg == c.a_max), "K-146：絞っている間に開け切っていない");
+    assert_eq!(s.boost_integral(), Some(0.0), "K-146：絞っている間に積分の状態が動いた");
+    // 下限ちょうど（開口の比 1，下限 1）は制御する
+    let mut s = System::build(pi_parts(1.0, |b| b.psi_wg = 1.0)).unwrap();
+    let mut r = System::build(pi_parts(1.0, |_| {})).unwrap();
+    for _ in 0..8 {
+        s.step(CYCLE_T).unwrap();
+        r.step(CYCLE_T).unwrap();
+    }
+    assert!(s.boost_series().zip(r.boost_series()).all(|(a, b)| a == b), "K-146：開口の比が下限に等しいときに制御していない");
+    // 端に張り付く運転：目標が低く比例の項が大きい（最大に張り付く），目標が届かない高さ（0 に張り付く）
+    for (target, kp) in [(105e3, 50.0), (400e3, 50.0)] {
+        let mut s = System::build(pi_parts(1.0, |b| {
+            b.p_target = target;
+            b.k_p = kp;
+        }))
+        .unwrap();
+        let mut seen = vec![];
+        for _ in 0..10 {
+            s.step(CYCLE_T).unwrap();
+            let i = s.boost_integral().unwrap();
+            assert!((0.0..=c.a_max).contains(&i), "K-146：積分の状態が 0 と最大の間に無い（{i}）");
+            seen.push((s.boost_series().last().unwrap().a_wg, i));
+        }
+        let (a, i) = *seen.last().unwrap();
+        println!("K-146：目標 {:.0} kPa，比例 {kp}：面積 {:.3e}，積分の状態 {:.3e}（最大 {:.3e}）", target / 1e3, a, i, c.a_max);
+        assert!(a == 0.0 || a == c.a_max, "K-146：面積が端に張り付く運転になっていない");
     }
 }
