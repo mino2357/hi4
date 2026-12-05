@@ -274,6 +274,7 @@ pub fn burn_rate(c: &Combustion, m_u: f64, th: f64, th_s: f64, th_e: f64, dtb: f
 
 /// 試作：壁の面積の分け方（`wall_heat` を見よ）．
 pub static WALL_SPLIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub static KNOCK_XB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// E-Y01〜E-Y04：Woschni の熱伝達率で求めた壁への熱（全体，未燃部，既燃部）[W]．
 /// `motored` は $p_r (V_r/V)^{1.33}$，`closed` は弁がどちらも閉じているか．
@@ -1007,7 +1008,9 @@ impl Cylinder {
                 self.acc.misfire = false;
                 self.acc.late = false;
                 if theta_s < self.burn.theta_e {
-                    self.burn.ik_stop = self.burn.theta_e;
+                    // 試作：ノックの指標を，燃えた割合が KNOCK_XB に達した角度で止める（0 なら燃焼の終わりまで）
+                    let xk = f64::from_bits(KNOCK_XB.load(std::sync::atomic::Ordering::Relaxed));
+                    self.burn.ik_stop = if xk > 0.0 && xk < 1.0 { (self.burn.theta_s + self.burn.dtb * (-(1.0 - xk).ln() / cb.a_w).powf(1.0 / (cb.m_w + 1.0))).min(self.burn.theta_e) } else { self.burn.theta_e };
                     // 燃えた割合 50 % の角度（E-X04 の逆．燃焼の終わりまでに届かなければ無し）
                     let t50 = theta_s + dtb * (std::f64::consts::LN_2 / cb.a_w).powf(1.0 / (cb.m_w + 1.0));
                     self.acc.theta_50 = (t50 <= self.burn.theta_e).then_some(t50 - base);

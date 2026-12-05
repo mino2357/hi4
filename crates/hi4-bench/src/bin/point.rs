@@ -20,6 +20,10 @@ fn main() {
     if let Some(x) = f("scav_sc") {
         hi4_core::system::SCAV_SC.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
+    // 試作：knock_xb=0.9（ノックの指標を，燃えた割合がこの値に達した角度で止める）
+    if let Some(x) = f("knock_xb") {
+        hi4_core::cylinder::KNOCK_XB.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
     // 試作：wallsplit=0|1|2（未燃部が触れる壁の面積の割合：質量，体積，体積の 2/3 乗）
     if let Some(m) = f("wallsplit") {
         hi4_core::cylinder::WALL_SPLIT.store(m as u8, std::sync::atomic::Ordering::Relaxed);
@@ -111,6 +115,9 @@ fn main() {
         if let Some(x) = f("comp_d") {
             t.comp.d_c = x * 1e-3;
         }
+        if let Some(x) = f("awg_scale") {
+            t.a_wg_max *= x;
+        }
         if let Some(x) = f("comp_sigma") {
             t.comp.sigma = x;
         }
@@ -146,6 +153,8 @@ fn main() {
     let period = 4.0 * PI / (rpm * PI / 30.0);
     let t0 = Instant::now();
     let mut hist: Vec<(f64, f64)> = vec![];
+    let bmep_target = f("bmep").filter(|_| turbo).map(|x| x * 1e6);
+    let mut psi_now = e.intake_psi;
     let n_s = 720;
     // 最後のサイクルに読む量（1° ごと）
     let (mut tu_max, mut p_st, mut t_st) = (0.0f64, 0.0, 0.0);
@@ -204,6 +213,10 @@ fn main() {
         let r = *s.loss_series().last().expect("損失の内訳");
         let pb = s.boost_series().last().map_or(s.volume_state(0).p, |b| b.p_boost);
         hist.push((r.w_brake / vd, pb));
+        if let (Some(bt), false) = (bmep_target, last) {
+            psi_now = (psi_now * (0.3 * (bt - r.w_brake / vd) / bt).clamp(-0.3, 0.3).exp()).clamp(1e-3, 1.0);
+            s.set_link_psi(0, true, psi_now).expect("スロットル");
+        }
         if every > 0 && k % every == 0 {
             let rec = s.cylinder(0).cycle_series().last().copied().expect("記録");
             eprintln!("{name} cycle {k}: BMEP {:.4} MPa，過給圧 {:.2} kPa，点火 {:.2}°，I_K {:.3}", r.w_brake / vd / 1e6, pb / 1e3, rec.theta_ign.to_degrees(), rec.ik_e);
@@ -223,7 +236,7 @@ fn main() {
         ("name", name.clone()),
         ("kind", if turbo { "turbo".into() } else { "na".into() }),
         ("rpm", format!("{rpm:.0}")),
-        ("psi", format!("{}", e.intake_psi)),
+        ("psi", format!("{psi_now:.5}")),
         ("cycles", format!("{cycles}")),
         ("s_per_cycle", format!("{:.2}", t0.elapsed().as_secs_f64() / cycles as f64)),
         ("bmep_MPa", format!("{:.4}", r.w_brake / vd / 1e6)),
