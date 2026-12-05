@@ -12,6 +12,13 @@ fn main() {
     let psi: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let every: usize = a.get(5).and_then(|s| s.parse().ok()).unwrap_or(10);
     let mut e = if turbo { Inline4::standard_turbo() } else { Inline4::standard_na() };
+    // 試作：7 番目の引数が 1 なら，簡易計算にインタークーラの出口の温度と，体積効率 1.10 を使う
+    if a.get(6).is_some_and(|s| s == "1") {
+        if let Some(t) = e.turbo.as_mut() {
+            t.simple_ic = true;
+            t.eta_v = 1.10;
+        }
+    }
     e.rpm = rpm;
     e.intake_psi = psi;
     e.losses = true;

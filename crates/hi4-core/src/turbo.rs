@@ -550,6 +550,9 @@ pub struct SimpleInput {
     pub phi: f64,
     pub af_st: f64,
     pub gas: crate::Gas,
+    /// 試作：サージタンクの温度 [K]（インタークーラの出口．`None` ならコンプレッサの出口の温度）と，タービンの仕事率に掛ける係数（脈動の分．1 なら今の式）
+    pub t_charge: Option<f64>,
+    pub k_pulse: f64,
 }
 
 /// 簡易計算の解（K-10）．`solved` が偽なら既定の出発点（120 000 rpm，$A_{max}/2$）．`reachable` が偽なら目標に届かない（$A_{wg} = 0$）．
@@ -574,7 +577,7 @@ impl SimpleInput {
     /// 機関が吸う空気の平均の流量（サージタンクの温度はコンプレッサの出口 $T_{01} + \sigma_c U_c^2/c_p$．インタークーラは R-28）．
     pub fn mdot_air(&self, p_boost: f64, omega: f64) -> f64 {
         let u = tip_speed(self.comp.d_c, omega);
-        let t2 = self.t01 + self.comp.sigma * u * u / self.gas.cp();
+        let t2 = self.t_charge.unwrap_or(self.t01 + self.comp.sigma * u * u / self.gas.cp());
         self.eta_v * p_boost / (self.gas.r * t2) * self.v_d * self.rpm / 60.0 / 2.0
     }
     /// コンプレッサの定常の圧力比（E-C03，E-C06，E-C10，E-C11）．
@@ -597,7 +600,7 @@ impl SimpleInput {
         let Some((m, _)) = turbine_flow(&self.turb, self.side(p03), self.side(self.p4)) else { return (f64::NAN, f64::NAN) };
         let dh = isentropic_drop(self.t03, p03, self.p4, &self.gas, None).unwrap_or(0.0);
         let (_, eta) = turbine_efficiency(&self.turb, 0.5 * self.turb.d_t * omega, dh);
-        (m, if m > 0.0 { eta * m * dh } else { 0.0 })
+        (m, if m > 0.0 { self.k_pulse * eta * m * dh } else { 0.0 })
     }
     /// ウェイストゲートの面積あたりの流量（E-G01．$p_{03} \ge p_4$）．
     pub fn wg_per_area(&self, p03: f64) -> f64 {

@@ -137,6 +137,9 @@ pub struct TurboSetup {
     /// 比例のゲイン $k_p$（既定 0）と，過給圧の制御を働かせるスロットルの開口の比の下限 $\psi_{wg}$（既定 0．E-B02，E-B03）
     pub k_p: f64,
     pub psi_wg: f64,
+    /// 試作：簡易計算でインタークーラの出口の温度を使う，タービンの仕事率の係数
+    pub simple_ic: bool,
+    pub k_pulse: f64,
     /// 簡易計算の機関の側の量（体積効率，タービンの入口の温度 [K]）
     pub eta_v: f64,
     pub t03: f64,
@@ -243,6 +246,8 @@ impl Default for TurboSetup {
             k_wg: crate::turbo::BoostControl::K_WG,
             k_p: 0.0,
             psi_wg: 0.0,
+            simple_ic: false,
+            k_pulse: 1.0,
             control: true,
             eta_v: 0.95,
             t03: 1100.0,
@@ -339,7 +344,7 @@ impl Inline4 {
         let v_d = 4.0 * (g.volume(PI) - g.vc());
         let phi = self.cylinder.injection.and_then(|i| i.phi_target).unwrap_or(1.0);
         let af_st = self.real.as_ref().map_or(14.7, |r| r.af_st());
-        let inp = crate::turbo::SimpleInput { comp: t.comp, turb: t.turb, eta_m: t.eta_m, a_wg_max: t.a_wg_max, p01: self.p_atm, t01: self.t_atm, p4: self.p_atm, t03: t.t03, p_target: t.p_target, eta_v: t.eta_v, v_d, rpm: self.rpm, phi, af_st, gas: Gas::air() };
+        let inp = crate::turbo::SimpleInput { comp: t.comp, turb: t.turb, eta_m: t.eta_m, a_wg_max: t.a_wg_max, p01: self.p_atm, t01: self.t_atm, p4: self.p_atm, t03: t.t03, p_target: t.p_target, eta_v: t.eta_v, v_d, rpm: self.rpm, phi, af_st, gas: Gas::air() , t_charge: if t.simple_ic { t.intercooler.map(|ic| ic.tw) } else { None }, k_pulse: t.k_pulse };
         Some(inp.solve())
     }
 
