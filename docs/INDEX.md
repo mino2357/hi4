@@ -282,4 +282,4 @@
 | `docs/changes/2026-12-04-impl-stage6a.md` | 4418 |
 | `docs/changes/2026-12-04-impl-stage6b.md` | 12534 |
 | `docs/changes/2026-12-05-impl-stage7a.md` | 5164 |
-| `docs/changes/2026-12-05-impl-stage7b.md` | 5800 |
+| `docs/changes/2026-12-05-impl-stage7b.md` | 7438 |

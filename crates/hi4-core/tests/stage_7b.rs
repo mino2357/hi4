@@ -287,7 +287,7 @@ fn split_case(name: &str, rpm: f64, turbo: bool, comb: Combustion) -> f64 {
     log_line(
         "split.txt",
         &format!(
-            "{name}（16 サイクル目，{t_run:.0} s，分解 {t_split:.2} s）：点火 {:.2}°，θ_50 {:.2}°，I_K,e の最大 {ik:.3}；γ {:.4}，η_otto {:.2} %，未燃 {:.2} %，冷却 {:.2} %，時間 {:.2} %，気体の性質 {:.2} %，弁の時期とガス交換 {:.2} %，残り {:+.3} %，η_comb η_ig {:.2} %；W_c1 {:.1} J，W_c3 {:.1} J，W_c4 {:.1} J，W_c5 {:.1} J，E_rel {:.1} J，E_f {:.1} J",
+            "{name}（16 サイクル目，{t_run:.0} s，分解 {t_split:.2} s）：点火 {:.2}°，θ_50 {:.2}°，I_K,e の最大 {ik:.3}；γ {:.4}，η_otto {:.2} %，未燃 {:.2} %，冷却 {:.2} %，時間 {:.2} %，気体の性質 {:.2} %，閉じた区間の外の仕事（得．E-LB12）{:+.2} %，残り {:+.3} %，η_comb η_ig {:.2} %；W_c1 {:.1} J，W_c3 {:.1} J，W_c4 {:.1} J，W_c5 {:.1} J，E_rel {:.1} J，E_f {:.1} J",
             ign.to_degrees(),
             t50.to_degrees(),
             sp.gamma,
@@ -356,4 +356,42 @@ fn measure_loss_split_ignition() {
             sc.spawn(move || split_case(&format!("NA 3000 rpm 全負荷（点火 {deg:.0}°．固定）"), 3000.0, false, Combustion { ignition: deg.to_radians(), control: None, ..Default::default() }));
         }
     });
+}
+
+/// 記録（判定しない）：弁の時期の分（E-LB12）の中身．速い系の 3 サイクル目で，図示仕事の積算を，下死点 → 吸気弁の閉じ，排気弁の開き → 下死点に分けて読む．
+#[test]
+#[ignore]
+fn measure_open_parts() {
+    let mut s = build(Setup::default()).unwrap();
+    s.step(2.0 * CYCLE_T).unwrap();
+    let th0 = s.theta();
+    // 3 サイクル目の初め（膨張の後の下死点）からの角度 [deg] と，図示仕事の積算
+    let mut pts: Vec<(f64, f64)> = vec![(0.0, s.cylinder(0).work_total())];
+    while s.theta() - th0 < 4.0 * PI - 1e-9 {
+        s.step_once(f64::INFINITY).unwrap();
+        pts.push(((s.theta() - th0).to_degrees(), s.cylinder(0).work_total()));
+    }
+    let at = |deg: f64| {
+        let j = pts.partition_point(|p| p.0 < deg).clamp(1, pts.len() - 1);
+        let (a, b) = (pts[j - 1], pts[j]);
+        a.1 + (b.1 - a.1) * (deg - a.0) / (b.0 - a.0)
+    };
+    // サイクルの初めは 180°（下死点）．圧縮の下死点 540°，吸気弁の閉じ 590°，排気弁の開き 860°，膨張の下死点 900°
+    let w = |a: f64, b: f64| at(b - 180.0) - at(a - 180.0);
+    let rec = *s.loss_series().last().unwrap();
+    let cr = s.closed_record(0).unwrap().clone();
+    log_line(
+        "split.txt",
+        &format!(
+            "弁の時期の分の中身（1 気筒の速い系，3 サイクル目．最後の点 {:.3}°）：下死点 → 吸気弁の閉じ {:+.2} J，閉じた区間 {:.2} J（記録 {:.2} J），排気弁の開き → 下死点 {:+.2} J；W_i − W_p {:.2} J，W_i − W_p − W_c1 {:+.2} J，E_f {:.1} J",
+            pts.last().unwrap().0,
+            w(540.0, 590.0),
+            w(590.0, 860.0),
+            cr.w_c1,
+            w(860.0, 900.0),
+            rec.w_ind - rec.w_pump,
+            rec.w_ind - rec.w_pump - cr.w_c1,
+            rec.e_fuel
+        ),
+    );
 }
