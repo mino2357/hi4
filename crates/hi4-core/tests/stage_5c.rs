@@ -91,7 +91,7 @@ fn k13_e_s01_shaft_start_and_stop() {
         s.step(CYCLE / OMEGA_E).unwrap();
     }
     let (w, ke, clamps) = s.shaft_state(0);
-    println!("K-13 起動：1 ステップ後 {w1:.3} rad/s，10 サイクル後 {:.1} krpm（運動エネルギー {ke:.2} J），負を 0 にした回数 {clamps}", w * 30.0 / PI / 1e3);
+    println!("K-13 起動：1 ステップ後 {w1:.3e} rad/s，10 サイクル後 {:.1} krpm（運動エネルギー {ke:.2} J），負を 0 にした回数 {clamps}", w * 30.0 / PI / 1e3);
     assert!(w1 > 0.0 && w > w1 && w.is_finite() && clamps == 0, "K-13：ω = 0 から回り始めない");
 }
 
