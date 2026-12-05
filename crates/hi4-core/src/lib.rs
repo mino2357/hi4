@@ -21,6 +21,7 @@ pub mod layout;
 pub mod loss;
 pub mod operating;
 pub mod pipe;
+pub mod probe;
 pub mod fuel;
 pub mod sensor;
 pub mod sound;

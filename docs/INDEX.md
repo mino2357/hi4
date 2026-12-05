@@ -217,7 +217,7 @@
 
 | ファイル | 字数 |
 | :--- | ---: |
-| `CLAUDE.md` | 6432 |
+| `CLAUDE.md` | 6514 |
 | `README.md` | 372 |
 | `tools/dev/bench_page.js` | 3598 |
 | `tools/dev/bench_wasm.js` | 1646 |
@@ -288,3 +288,4 @@
 | `docs/changes/2026-12-05-impl-stage7b.md` | 7438 |
 | `docs/changes/2026-12-05-impl-stage8a.md` | 1558 |
 | `docs/changes/2026-12-05-preset-review.md` | 19263 |
+| `docs/changes/2026-12-05-profile.md` | 2521 |

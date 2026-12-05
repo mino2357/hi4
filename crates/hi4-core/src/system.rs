@@ -1502,6 +1502,7 @@ impl System {
         if let Some(e) = &self.stopped {
             return Err(e.clone());
         }
+        crate::probe::at(crate::probe::PREPARE);
         // 容積，合流部，積算の写しを先に取る（管の begin_step が途中で失敗しても戻せるように）
         for v in self.vols.iter_mut() {
             v.q0 = v.q;
@@ -1629,6 +1630,7 @@ impl System {
                 }
             }
         }
+        crate::probe::at(crate::probe::PIPE_BEGIN);
         for i in 0..self.pipes.len() {
             match self.pipes[i].begin_step() {
                 Ok(d) => dt = dt.min(d),
@@ -1636,6 +1638,7 @@ impl System {
                 Err(error) => return Err(self.abort_begun(SystemError::Pipe { pipe: i, error }, i)),
             }
         }
+        crate::probe::at(crate::probe::CYL_RATE);
         let theta_start = self.theta();
         let omega = self.omega();
         self.rot0 = self.rot;
@@ -1690,17 +1693,20 @@ impl System {
                     *psi = crate::turbo::throttle_psi(&m, ts);
                 }
             }
+            crate::probe::at(crate::probe::VOLUMES);
             // (a) 容積と気筒の原始の量，(b) 管端の容器の値
             if let Err(i) = self.volume_states() {
                 let name = self.vols[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
             }
             self.connect();
+            crate::probe::at(crate::probe::CYL_STATE);
             if let Err(i) = self.cylinder_states(th_s, om_s) {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
             self.rotation_rates(th_s, om_s, wgt, dt);
+            crate::probe::at(crate::probe::SENSOR);
             // A/F センサ：その段のセルの気体から右辺を求め，換算した当量比を段の重みで積む（S-18 の手順 4，7）
             let mut sens = std::mem::take(&mut self.sens);
             let mut bad = None;
@@ -1732,6 +1738,7 @@ impl System {
                     }
                 }
             }
+            crate::probe::at(crate::probe::CYL_RATE);
             let en = self.engine;
             for i in 0..self.cyls.len() {
                 let c = &mut self.cyls[i];
@@ -1757,6 +1764,7 @@ impl System {
                     return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
                 }
             }
+            crate::probe::at(crate::probe::JUNCTION);
             // 合流部を解き，枝の管端の解を管に渡す（S-06）
             for jn in 0..self.juncs.len() {
                 if let Err(error) = self.juncs[jn].solve(&mut self.pipes, &self.gas, &self.real) {
@@ -1764,6 +1772,7 @@ impl System {
                     return Err(self.abort_all(SystemError::Junction { name, error, time: self.t }));
                 }
             }
+            crate::probe::at(crate::probe::TURBO);
             for v in self.vols.iter_mut() {
                 v.k = [0.0; NQ];
                 if let Some(w) = v.cfg.wall {
@@ -1871,6 +1880,7 @@ impl System {
                     }
                 }
             }
+            crate::probe::at(crate::probe::CYL_RATE);
             for c in self.cyls.iter_mut() {
                 for j in 0..NQC {
                     c.q[j] = a * c.q0[j] + b * (c.q[j] + dt * c.k[j]);
@@ -1903,6 +1913,7 @@ impl System {
                 }
             }
         }
+        crate::probe::at(crate::probe::VOLUMES);
         if let Err(i) = self.volume_states() {
             let name = self.vols[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Volume { name, time: self.t }));
@@ -1916,6 +1927,7 @@ impl System {
             let name = self.cyls[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
         }
+        crate::probe::at(crate::probe::REACT);
         // 反応の段（S-04 の手順 4．容積は E-R11，E-R12．気筒の既燃部は E-R10．S-09 の手順 5）
         if self.reactions {
             if let Err(i) = self.react_volumes(dt) {
@@ -1955,6 +1967,7 @@ impl System {
         for p in self.pipes.iter_mut() {
             p.advance(dt);
         }
+        crate::probe::at(crate::probe::RECORD);
         self.t += dt;
         self.steps += 1;
         let _ = omega;
@@ -2073,6 +2086,7 @@ impl System {
                 self.ex_next += crate::engine::CYCLE;
             }
         }
+        crate::probe::at(crate::probe::OUTSIDE);
         Ok(dt)
     }
 
