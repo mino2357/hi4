@@ -215,7 +215,7 @@
 
 | ファイル | 字数 |
 | :--- | ---: |
-| `CLAUDE.md` | 6323 |
+| `CLAUDE.md` | 6426 |
 | `README.md` | 372 |
 | `tools/dev/bench_page.js` | 3598 |
 | `tools/dev/bench_wasm.js` | 1646 |
@@ -230,7 +230,7 @@
 | `tools/dev/model_selftest.js` | 3025 |
 | `tools/dev/scope.js` | 1401 |
 | `tools/dev/trace.js` | 2436 |
-| `tools/dev/verify.js` | 2807 |
+| `tools/dev/verify.js` | 2882 |
 | `docs/changes/2026-11-27-req-stage1.md` | 4785 |
 | `docs/changes/2026-11-27-scope-decisions.md` | 1568 |
 | `docs/changes/2026-11-28-catalyst.md` | 2241 |
@@ -280,4 +280,4 @@
 | `docs/changes/2026-12-03-test-time-2.md` | 3259 |
 | `docs/changes/2026-12-04-impl-stage6a.md` | 4418 |
 | `docs/changes/2026-12-04-impl-stage6b.md` | 12534 |
-| `docs/changes/2026-12-05-impl-stage7a.md` | 4892 |
+| `docs/changes/2026-12-05-impl-stage7a.md` | 5164 |
