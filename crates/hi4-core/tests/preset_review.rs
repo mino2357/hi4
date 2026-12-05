@@ -34,9 +34,12 @@ struct Case {
     cycles: usize,
     /// ウェイストゲートの制御のゲイン $k_{wg}$（S-22 の既定は 0.5）
     kwg: f64,
+    /// 標準の設定（S-31．`Inline4::standard_na`／`standard_turbo`）を使う．回転数，開口の比，触媒の有無だけをここで変える
+    std: bool,
+    cat: bool,
 }
 
-const BASE: Case = Case { name: "", rpm: 3000.0, turbo: false, psi: 1.0, cb: 13.0, cd: 3.5, ex_wall: None, ic: false, g05: false, t03: 1100.0, cycles: 16, kwg: 0.5 };
+const BASE: Case = Case { name: "", rpm: 3000.0, turbo: false, psi: 1.0, cb: 13.0, cd: 3.5, ex_wall: None, ic: false, g05: false, t03: 1100.0, cycles: 16, kwg: 0.5, std: false, cat: true };
 
 fn geom(u: Case) -> Geometry {
     if u.g05 {
@@ -47,6 +50,17 @@ fn geom(u: Case) -> Geometry {
 }
 
 fn build(u: Case) -> System {
+    if u.std {
+        let mut e = if u.turbo { Inline4::standard_turbo() } else { Inline4::standard_na() };
+        e.rpm = u.rpm;
+        e.intake_psi = u.psi;
+        e.losses = true;
+        e.loss_split = true;
+        if !u.cat {
+            e.catalyst = None;
+        }
+        return e.build().unwrap();
+    }
     let valve = |o: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
     let comb = Combustion { c_b: u.cb, c_d: u.cd, control: Some(IgnitionControl::default()), ..Default::default() };
     let c = CylinderConfig { name: "気筒".into(), geom: geom(u), offset: 0.0, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028), combustion: Some(comb), wall: Some(CylinderWall::default()), injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }) };
@@ -227,13 +241,13 @@ fn measure_preset_candidate() {
 fn run_series(u: Case, file: &str) {
     let mut s = build(u);
     let period = 4.0 * PI / (u.rpm * PI / 30.0);
-    let g = geom(u);
+    let g = if u.std { Geometry { bore: 0.084, stroke: 0.090, rod: 0.145, cr: 10.0 } } else { geom(u) };
     let vd = 4.0 * PI / 4.0 * g.bore * g.bore * g.stroke;
     // 触媒を置く位置（S-31 の案）：NA は集合管（管 9）の合流部から 0.5 m，過給は尾管（管 10）のタービンの出口から 0.3 m
     let (pc, xc) = if u.turbo { (10, 0.3) } else { (9, 0.5) };
     let cell = |p: usize, x: f64| (0..s.pipe(p).n()).min_by(|&a, &b| (s.pipe(p).x(a) - x).abs().total_cmp(&(s.pipe(p).x(b) - x).abs())).unwrap();
     let (i_cat, i_col) = (cell(pc, xc), s.pipe(9).n() / 2);
-    log_line(file, "cycle,p_surge_kPa,p_comp_out_kPa,a_wg_ratio,n_tc_krpm,ign_deg,theta50_deg,ik_max,bmep_MPa,t_turbine_in_K,t_collector_K,t_precat_mean_K,t_precat_flow_K,t_precat_max_K,e_fuel_J");
+    log_line(file, "cycle,p_surge_kPa,p_comp_out_kPa,a_wg_ratio,n_tc_krpm,ign_deg,theta50_deg,ik_max,bmep_MPa,t_turbine_in_K,t_collector_K,t_precat_mean_K,t_precat_flow_K,t_precat_max_K,e_fuel_J,brake_pct,q_cyl_pct,q_pipe_pct,dh_sens_pct,eps_res_pct");
     let n_s = 720;
     for k in 1..=u.cycles {
         let (mut p0, mut p2, mut t3, mut tc, mut tm, mut mt, mut mf, mut tmax) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0f64);
@@ -263,7 +277,7 @@ fn run_series(u: Case, file: &str) {
         log_line(
             file,
             &format!(
-                "{k},{:.2},{:.2},{:.4},{:.2},{:.2},{:.2},{:.3},{:.4},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}",
+                "{k},{:.2},{:.2},{:.4},{:.2},{:.2},{:.2},{:.3},{:.4},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.2},{:.2},{:.2},{:.2},{:.2}",
                 p0 / n / 1e3,
                 if u.turbo { p2 / n / 1e3 } else { f64::NAN },
                 b.map_or(f64::NAN, |b| b.a_wg / a_max),
@@ -277,7 +291,12 @@ fn run_series(u: Case, file: &str) {
                 tm / n,
                 mt / mf,
                 tmax,
-                r.e_fuel
+                r.e_fuel,
+                100.0 * r.w_brake / r.e_fuel,
+                100.0 * r.q_cyl / r.e_fuel,
+                100.0 * r.q_pipe / r.e_fuel,
+                100.0 * r.dh_sens / r.e_fuel,
+                100.0 * r.eps_res / r.e_fuel
             ),
         );
     }
@@ -289,13 +308,17 @@ fn run_series(u: Case, file: &str) {
 fn measure_preset_series() {
     let na = Case { cb: 9.5, cd: 1.4, ex_wall: Some(900.0), g05: true, ..BASE };
     let tc = Case { turbo: true, ic: true, t03: 1250.0, cycles: 80, ..na };
+    // 標準の設定（S-31）で測り直す
+    let _ = (na, tc);
+    let sn = Case { std: true, cycles: 40, ..BASE };
+    let st = Case { std: true, turbo: true, cycles: 110, ..BASE };
     let all = [
-        (tc, "series_tc3000.csv"),
-        (Case { rpm: 2000.0, ..tc }, "series_tc2000.csv"),
-        (Case { psi: 0.05, cycles: 48, ..tc }, "series_tc3000_psi005.csv"),
-        (Case { cycles: 20, ..na }, "series_na3000.csv"),
-        (Case { kwg: 0.2, ..tc }, "series_tc3000_kwg02.csv"),
-        (Case { kwg: 0.1, ..tc }, "series_tc3000_kwg01.csv"),
+        (st, "std_tc3000.csv"),
+        (Case { rpm: 2000.0, ..st }, "std_tc2000.csv"),
+        (sn, "std_na3000.csv"),
+        (Case { rpm: 2000.0, ..sn }, "std_na2000.csv"),
+        (Case { rpm: 2000.0, psi: 0.05, ..sn }, "std_na2000_psi005.csv"),
+        (Case { rpm: 2000.0, psi: 0.02, ..sn }, "std_na2000_psi002.csv"),
     ];
     // HI4_CASES（番号をコンマで）で走らせるものを選び，HI4_THREADS で同時に走らせる数を決める（既定は全部，2）
     let pick: Option<Vec<usize>> = std::env::var("HI4_CASES").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect());
