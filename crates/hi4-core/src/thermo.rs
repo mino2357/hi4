@@ -589,6 +589,19 @@ impl RealGas {
         Ok(Props { e, r: RU * nt + yf * RU / self.m_f, cv, n, e_abs })
     }
 
+    /// 試作（面の近似）：組成の代数の解と，その気体定数 [J/(kg·K)]．
+    pub fn low_comp(&self, y: &[f64; NY]) -> ([f64; NS], f64) {
+        let (b, nco, nno, _) = self.elements(y);
+        let alg = Self::algebraic(&b, nco, nno);
+        let r = RU * alg.iter().sum::<f64>() + y[1].max(0.0) * RU / self.m_f;
+        (alg, r)
+    }
+
+    /// 試作（面の近似）：代数の解の組成での量（温度に依らない組成．どの温度でも呼べる）．
+    pub fn props_alg(&self, t: f64, y: &[f64; NY], alg: &[f64; NS]) -> Props {
+        self.props_low(t, y, alg)
+    }
+
     /// 低温（$T \le T_{lo}$）の量：組成 `alg`（代数の解）を与えて，使う種の $h$ と $c_p$ の多項式だけを計算する．
     /// 式と足す順は `props` と同じ（値はビットまで同じ）．
     #[inline]

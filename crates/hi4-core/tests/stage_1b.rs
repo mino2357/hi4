@@ -422,3 +422,103 @@ fn measure_q05_frozen_gamma() {
 }
 
 const Y_AIR_: [f64; NY] = hi4_core::Y_AIR;
+
+// ───────── 試作：面の近似（熱いセルの面で平衡を解かない）の確かめ ─────────
+
+/// 既燃ガス（温度 `t_g`）の中の圧力のパルス（振幅 1 %）を進めた後の圧力の分布（セルの値）．
+fn proto_pulse(n: usize, t_g: f64, approx: bool) -> Vec<f64> {
+    hi4_core::pipe::FACE_APPROX.store(approx, std::sync::atomic::Ordering::Relaxed);
+    let g = rg();
+    let y = burned(&g, 1.0, 0.0, 0.0);
+    let rho0 = rho_pt(&g, P_ATM, t_g, &y);
+    let mut w = Warm::default();
+    let pr = g.props(t_g, rho0, &y, &mut w).unwrap();
+    let gam = (pr.cv + pr.r) / pr.cv;
+    let sw = SimpleWave { g: gam, rho0, p0: P_ATM, eps: 1e-2, x0: 0.3, w: 0.05 };
+    let t = 0.4 / sw.a0();
+    let mut p = real_pipe(n, 1.0, |x| {
+        let (r, u, pp) = sw.at0(x);
+        (r, u, pp, y)
+    });
+    p.step(t).unwrap();
+    (0..n).map(|i| p.prim(i).p).collect()
+}
+
+/// 試作の確かめ 1：なめらかなパルスの，細かい格子（1600 セル．近似なし）に対する誤差と次数．近似の有無で比べる．
+#[test]
+#[ignore]
+fn proto_face_pulse_order() {
+    for t_g in [1000.0, 1300.0, 1500.0, 2000.0] {
+        let fine = proto_pulse(1600, t_g, false);
+        for approx in [false, true] {
+            let mut errs = vec![];
+            for n in [100usize, 200, 400] {
+                let p = proto_pulse(n, t_g, approx);
+                let k = 1600 / n;
+                let e: f64 = (0..n).map(|i| (p[i] - fine[i * k..(i + 1) * k].iter().sum::<f64>() / k as f64).abs()).sum::<f64>() / n as f64 / P_ATM;
+                errs.push(e);
+            }
+            println!("試作 パルス {t_g:.0} K，近似 {approx}：誤差 {:.3e} {:.3e} {:.3e}，次数 {:.2} {:.2}", errs[0], errs[1], errs[2], (errs[0] / errs[1]).log2(), (errs[1] / errs[2]).log2());
+        }
+    }
+}
+
+/// 新気（350 K）と既燃ガス（温度 `tb`）の境目を運んだときの圧力と流速の乱れ．
+fn proto_contact(tb: f64, smooth: usize, approx: bool) -> (f64, f64) {
+    hi4_core::pipe::FACE_APPROX.store(approx, std::sync::atomic::Ordering::Relaxed);
+    let g = rg();
+    let n = 100;
+    let (u0, p0) = (50.0, P_ATM);
+    let yb = burned(&g, 1.0, 0.0, 0.0);
+    let ya = hi4_core::Y_AIR;
+    let (ra, rb) = (rho_pt(&g, p0, 350.0, &ya), rho_pt(&g, p0, tb, &yb));
+    let mut w = Warm::default();
+    let pa = g.props(350.0, ra, &ya, &mut w).unwrap();
+    let h_target = pa.e + pa.r * 350.0 + 0.5 * u0 * u0;
+    let (mut lo, mut hi) = (350.0, 400.0);
+    for _ in 0..100 {
+        let t = 0.5 * (lo + hi);
+        let pr = g.props(t, rho_pt(&g, p0, t, &ya), &ya, &mut w).unwrap();
+        if pr.e + pr.r * t < h_target { lo = t } else { hi = t }
+    }
+    let t0 = 0.5 * (lo + hi);
+    let gam = (pa.cv + pa.r) / pa.cv;
+    let mut cfg = PipeConfig::uniform(air(), n, 1.0, 0.04);
+    cfg.real = Some(g.clone());
+    cfg.left = EndConfig { psi: 1.0, p0: p0 * (t0 / 350.0).powf(gam / (gam - 1.0)), t0, y0: ya };
+    cfg.right = EndConfig { psi: 1.0, p0, t0: tb, y0: yb };
+    let gg = g.clone();
+    let dx = 1.0 / n as f64;
+    let mut p = pipe_with(cfg, move |x| {
+        let s = if smooth == 0 { if x < 0.25 { 0.0 } else { 1.0 } } else { ((x - 0.25) / (smooth as f64 * dx) + 0.5).clamp(0.0, 1.0) };
+        if s == 0.0 {
+            return (ra, u0, p0, ya);
+        }
+        if s == 1.0 {
+            return (rb, u0, p0, yb);
+        }
+        let y: [f64; NY] = std::array::from_fn(|k| (1.0 - s) * ya[k] + s * yb[k]);
+        let t = 350.0 + s * (tb - 350.0);
+        (rho_pt(&gg, p0, t, &y), u0, p0, y)
+    });
+    p.step(0.5 / u0).unwrap();
+    let (mut dp, mut du) = (0.0_f64, 0.0_f64);
+    for i in 20..80 {
+        let w = p.prim(i);
+        dp = dp.max((w.p - p0).abs() / p0);
+        du = du.max((w.u - u0).abs() / u0);
+    }
+    (dp, du)
+}
+
+/// 試作の確かめ 2：境目の圧力と流速の乱れ（K-45 と同じ量）．既燃ガスの温度と，近似の有無で比べる．
+#[test]
+#[ignore]
+fn proto_face_contact() {
+    for tb in [1000.0, 1300.0, 1500.0, 2000.0] {
+        for smooth in [6usize, 0] {
+            let (a, b) = (proto_contact(tb, smooth, false), proto_contact(tb, smooth, true));
+            println!("試作 境目 既燃ガス {tb:.0} K，初めの幅 {smooth}：近似なし 圧力 {:.3e} 流速 {:.3e}；近似あり 圧力 {:.3e} 流速 {:.3e}（設定 {EPS_CONTACT}）", a.0, a.1, b.0, b.1);
+        }
+    }
+}

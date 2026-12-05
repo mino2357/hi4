@@ -52,6 +52,9 @@ pub struct PipeConfig {
     pub monolith: bool,
 }
 
+/// 試作：これから作る管で，面の近似を使うか（既定は使う）．
+pub static FACE_APPROX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// 勾配の制限関数．
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limiter {
@@ -180,6 +183,10 @@ pub struct Pipe {
     temp: Vec<f64>,
     gam: Vec<f64>,
     rg: Vec<f64>,
+    /// 試作（面の近似）：セルの量と，代数の解の組成での量の差（気体定数，内部エネルギー，凍結した比熱）．低温のセルは 0
+    dlow: Vec<[f64; 3]>,
+    /// 試作：面の近似を使う
+    pub face_approx: bool,
     ecell: Vec<f64>,
     warm: Vec<Warm>,
     /// 合流部が求めた管端の解（次の段の右辺で使う）
@@ -404,6 +411,8 @@ impl Pipe {
             temp,
             gam: vec![1.4; n],
             rg: vec![287.0; n],
+            dlow: vec![[0.0; 3]; n],
+            face_approx: FACE_APPROX.load(std::sync::atomic::Ordering::Relaxed),
             ecell: vec![0.0; n],
             warm,
             warm_eq: vec![Warm::default(); n],
@@ -638,6 +647,13 @@ impl Pipe {
                     self.temp[i] = t;
                     self.gam[i] = (pr.cv + pr.r) / pr.cv; // E-H04，E-H05
                     self.rg[i] = pr.r; // E-H02
+                    self.dlow[i] = if self.face_approx && t > rgas.t_lo {
+                        let (alg, r_alg) = rgas.low_comp(&y);
+                        let lp = rgas.props_alg(t, &y, &alg);
+                        [pr.r - r_alg, pr.e - lp.e, pr.cv - lp.cv]
+                    } else {
+                        [0.0; 3]
+                    };
                     rho * pr.r * t // E-H03
                 }
             };
@@ -742,6 +758,20 @@ impl Pipe {
             None => {
                 let g = &self.cfg.gas;
                 Side { w, e: g.energy(w.rho, w.p), a: g.sound(w.rho, w.p) }
+            }
+            Some(rgas) if self.face_approx && self.temp[i] > rgas.t_lo => {
+                // 試作：熱いセルの面は，平衡を解かない．代数の解の組成での量に，セルでの差を足す
+                self.tstats.faces += 1;
+                let [dr, de, dcv] = self.dlow[i];
+                let (alg, r_alg) = rgas.low_comp(&w.y);
+                let r_f = r_alg + dr;
+                let t = w.p / (w.rho * r_f);
+                if !(crate::thermo::T_MIN..=crate::thermo::T_MAX).contains(&t) {
+                    return self.cell_side(i);
+                }
+                let lp = rgas.props_alg(t, &w.y, &alg);
+                let cv = lp.cv + dcv;
+                Side { w, e: lp.e + de, a: ((cv + r_f) / cv * w.p / w.rho).sqrt() }
             }
             Some(rgas) => {
                 self.tstats.faces += 1;
