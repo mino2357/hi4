@@ -121,7 +121,7 @@ npm run graph -- --md                # 式の地図を Markdown の 1 ファイ�
 6. **完了の判定**：`npm run verify`（文書の点検 → 照合 → `cargo clippy -D warnings` → テスト（テスト用のプロファイル `test-opt`：release の最適化 ＋ debug_assert ＋ 桁あふれの検査．テストの実行ファイルを同時に走らせる） → WebAssembly の作成）が通ること．
    1. **テストの時間**（利用者の決定．2026-12-01，2026-12-05）：普段の `npm run verify` は 2 コアで走らせ（`taskset -c 0,2 npm run verify`．開発機で使ってよいのは 2 コアまで），テストは 200 秒以内に保つ（超えたら verify が知らせる．2026-12-05 までは全コアで 60 秒以内だった）．何十サイクルも回すような重い試験は，関数の名前を `long_` で始める（またはファイルを `tests/long_*.rs` にする）．普段は走らせず，`npm run verify:long` で走らせる（CI はこちら）．
    2. 確かめることの番号の照合は，普段の verify で走るテストで満たす（`long_` の試験は数えない）．重い条件の試験は，速い条件の試験と組にする．
-7. **構成**：`crates/hi4-core`（物理．ブラウザに依存しない），`crates/hi4-wasm`（薄い窓口），`crates/hi4-bench`（速さの測定），`web/`（画面．コアが落ち着いてから）．
+7. **構成**：`crates/hi4-core`（数理モデルの実装．ブラウザに依存しない），`crates/hi4-wasm`（薄い窓口），`crates/hi4-bench`（速さの測定），`web/`（画面．コアが落ち着いてから）．
 
 ## そのほか
 
