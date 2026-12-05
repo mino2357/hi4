@@ -21,7 +21,7 @@ source: D-18 R-27
 A_{I}^{(k+1)} = \begin{cases} \operatorname{clip}\!\left(A_{I}^{(k)} + k_{wg}\,A_{wg,max}\,\dfrac{\bar p_{boost}^{(k)} - p_{target}}{p_{target}},\ 0,\ A_{wg,max}\right) & \psi_{th} \ge \psi_{wg} \\[2ex] A_{I}^{(k)} & \psi_{th} \lt \psi_{wg} \end{cases}
 ```
 
-### E-B03：ウェイストゲートの面積（積分の状態に，過給圧と目標の差に比例する項を足す．比例のゲイン $k_p$ が $0$ なら，積分だけの制御．スロットルの開口の比が下限 $\psi_{wg}$ より小さいサイクルは，開け切る．$\psi_{wg} = 0$ なら，いつも制御する）
+### E-B03：ウェイストゲートの面積（積分の状態に，過給圧と目標の差に比例する項を足す．比例のゲイン $k_p$ が $0$ なら，積分だけの制御．スロットルの開口の比が下限 $\psi_{wg}$ より小さいサイクルは，開け切る．$\psi_{wg} = 0$ なら，いつも制御する．過給圧はスロットルの後（サージタンク）で測るので，スロットルを絞ったまま制御すると（$\psi_{wg} \le \psi_{th} \lt 1$），スロットルの前の圧力は目標より高くなる．スロットルの前の圧力を目標に合わせる制御は，この式には無い）
 - defines: A_wg
 - uses: A_wg_i p_boost p_target A_wg_max k_p psi_th psi_wg
 
