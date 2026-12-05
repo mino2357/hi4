@@ -878,8 +878,10 @@ impl Pipe {
     /// 右辺 $dq/dt$ を `k` に書く（E-P01〜E-P04 と源の項）．原始変数は求めてあること．
     fn rhs(&mut self) -> Result<(), Error> {
         let n = self.n;
+        crate::probe::at(crate::probe::PIPE_END);
         self.f[0] = self.end_flux(true)?;
         self.f[n] = self.end_flux(false)?;
+        crate::probe::at(crate::probe::PIPE_RHS);
         self.slopes();
         let mut left = self.face(0, 1.0);
         self.fe_l[0] = self.f[0].e;
@@ -906,6 +908,7 @@ impl Pipe {
                 left = self.face(j, 1.0);
             }
         }
+        crate::probe::at(crate::probe::PIPE_SOURCE);
         self.qwall = 0.0;
         let base = self.cfg.gas;
         for i in 0..n {
@@ -1077,6 +1080,7 @@ impl Pipe {
                 self.tw[i] = a * self.tw0[i] + b * (self.tw[i] + dt * self.ktw[i]);
             }
         }
+        crate::probe::at(crate::probe::PIPE_PRIM);
         // 段の後の状態の原始変数（次の段の右辺にも使う）．求まらなければ止める
         if let Err(cell) = self.primitives() {
             self.df_on = false;
