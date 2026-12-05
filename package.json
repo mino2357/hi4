@@ -14,6 +14,7 @@
     "verify": "node tools/dev/verify.js",
     "verify:long": "node tools/dev/verify.js --long",
     "bench": "cargo run --release -p hi4-bench && cargo build --release -p hi4-wasm --target wasm32-unknown-unknown && node tools/dev/bench_wasm.js",
-    "profile": "cargo run --release -q -p hi4-bench --bin profile --"
+    "profile": "cargo run --release -q -p hi4-bench --bin profile --",
+    "realcheck": "node tools/dev/realcheck.js"
   }
 }

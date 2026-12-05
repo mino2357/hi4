@@ -4,6 +4,7 @@
 //!   p_target=150（kPa）  psi_wg=1  kp=2  kwg=0.2  ic=1  cr=10  cfl=0.8  cat=1  wall=900（排気の壁温 K．0 なら壁の熱なし）
 //!   cb=9.5  cdel=1.4（燃焼の定数 C_b，C_d）  octane=95  phi=1  enrich=1  margin=0.9  th50=8（θ_50 の目標 °）
 //!   in_shift=0  ex_shift=0（カムの位相 °．正で遅らせる）  cdv_in=0.7  cdv_ex=0.7  lift_in=9  lift_ex=9（mm）  dur_in=240  dur_ex=240（°）
+//!   bmep=0.2（MPa．過給の系だけ）：動力計の運転者のように，サイクルごとにスロットルの開口の比を少しずつ動かして，BMEP をこの値に寄せる（道具の側の操作．モデルの制御ではない）
 use hi4_core::{CamPhase, Inline4, Intercooler};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -108,6 +109,8 @@ fn main() {
     let period = 4.0 * PI / (rpm * PI / 30.0);
     let t0 = Instant::now();
     let mut hist: Vec<(f64, f64)> = vec![];
+    let bmep_target = f("bmep").filter(|_| turbo).map(|x| x * 1e6);
+    let mut psi_now = e.intake_psi;
     let n_s = 720;
     // 最後のサイクルに読む量（1° ごと）
     let (mut tu_max, mut p_st, mut t_st) = (0.0f64, 0.0, 0.0);
@@ -166,6 +169,11 @@ fn main() {
         let r = *s.loss_series().last().expect("損失の内訳");
         let pb = s.boost_series().last().map_or(s.volume_state(0).p, |b| b.p_boost);
         hist.push((r.w_brake / vd, pb));
+        if let (Some(bt), false) = (bmep_target, last) {
+            // 開口の比の対数を，BMEP の相対の偏差に比例して動かす（1 サイクルに 0.3 倍）
+            psi_now = (psi_now * (0.3 * (bt - r.w_brake / vd) / bt).clamp(-0.3, 0.3).exp()).clamp(1e-3, 1.0);
+            s.set_link_psi(0, true, psi_now).expect("スロットル");
+        }
         if every > 0 && k % every == 0 {
             let rec = s.cylinder(0).cycle_series().last().copied().expect("記録");
             eprintln!("{name} cycle {k}: BMEP {:.4} MPa，過給圧 {:.2} kPa，点火 {:.2}°，I_K {:.3}", r.w_brake / vd / 1e6, pb / 1e3, rec.theta_ign.to_degrees(), rec.ik_e);
@@ -185,7 +193,7 @@ fn main() {
         ("name", name.clone()),
         ("kind", if turbo { "turbo".into() } else { "na".into() }),
         ("rpm", format!("{rpm:.0}")),
-        ("psi", format!("{}", e.intake_psi)),
+        ("psi", format!("{psi_now:.5}")),
         ("cycles", format!("{cycles}")),
         ("s_per_cycle", format!("{:.2}", t0.elapsed().as_secs_f64() / cycles as f64)),
         ("bmep_MPa", format!("{:.4}", r.w_brake / vd / 1e6)),
@@ -198,7 +206,7 @@ fn main() {
         ("ign_deg", format!("{:.2}", mean(&|x| x.theta_ign).to_degrees())),
         ("th50_deg", format!("{:.2}", mean(&|x| x.theta_50.unwrap_or(f64::NAN)).to_degrees())),
         ("ik_max", format!("{:.3}", recs.iter().map(|x| x.ik_e).fold(0.0, f64::max))),
-        ("delay_deg", format!("{:.1}", mean(&|x| x.theta_s - x.theta_ign).to_degrees())),
+        ("delay_deg", format!("{:.1}", mean(&|x| (x.theta_s - x.theta_ign).rem_euclid(4.0 * PI)).to_degrees())),
         ("burn_deg", format!("{:.1}", mean(&|x| x.theta_e - x.theta_s).to_degrees())),
         ("burn1090_deg", format!("{:.1}", 0.496 * mean(&|x| x.theta_e - x.theta_s).to_degrees())),
         ("s_l", format!("{:.3}", mean(&|x| x.s_l))),
