@@ -300,6 +300,8 @@ struct Volume {
 
 /// 試作：掃気の定数（`cylinder_states` を見よ）．f64 のビット．
 pub static SCAV_BETA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 試作：コンプレッサの仕事の係数を流量係数とともに下げる（λ = max(σ − k·max(Φ, 0), 0.2σ)．k = 0 で今のまま）
+pub static COMP_KL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static SCAV_SC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 管と容積の系．
@@ -2177,15 +2179,17 @@ impl System {
             }
             .map_err(|_| TurboFail::Compressor(i))?; // E-C03
             rt.k = (si.p * pi - so.p) * cfg.a_c / cfg.l_c; // E-C05
-            let power = m.abs() * cfg.sigma * u * u; // E-C08
+            let kl = f64::from_bits(COMP_KL.load(std::sync::atomic::Ordering::Relaxed));
+            let lam = (cfg.sigma - kl * phi.max(0.0)).max(0.2 * cfg.sigma);
+            let power = m.abs() * lam * u * u; // E-C08
             let th = (si.t / cfg.t_ref).sqrt();
-            let torque = crate::turbo::compressor_torque(&cfg, m, rt.c.omega);
-            rt.st = crate::turbo::CompressorState { mdot: m, phi, psi, pi, eta: psi / (2.0 * cfg.sigma), power, mdot_corr: m * th / (si.p / cfg.p_ref), n_corr: rt.c.omega / th, u, torque }; // E-C01，E-C02，E-C04
+            let torque = m.abs() * lam * 0.25 * cfg.d_c * cfg.d_c * rt.c.omega;
+            rt.st = crate::turbo::CompressorState { mdot: m, phi, psi, pi, eta: psi / (2.0 * lam), power, mdot_corr: m * th / (si.p / cfg.p_ref), n_corr: rt.c.omega / th, u, torque }; // E-C01，E-C02，E-C04
             if add {
                 // 風上の容積から |ṁ| h_up を引き，風下の容積へ |ṁ|(h_up + σU²) を足す（E-C07）．差は動力 P_c（E-C08）．ṁ → 0 で両方とも 0 へ連続
                 let (up, dn, st_up) = if m >= 0.0 { (ci, co, si) } else { (co, ci, so) };
                 let am = m.abs();
-                let (e_in, e_out) = crate::turbo::energy_flows(m, si.h, so.h, cfg.sigma, u); // E-C07
+                let (e_in, e_out) = crate::turbo::energy_flows(m, si.h, so.h, lam, u); // E-C07
                 self.vols[ci].k[1] += e_in;
                 self.vols[co].k[1] += e_out;
                 let ku = &mut self.vols[up].k;

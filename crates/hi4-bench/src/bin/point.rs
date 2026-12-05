@@ -95,6 +95,29 @@ fn main() {
         if let Some(x) = f("psi_wg") {
             t.psi_wg = x;
         }
+        // 試作：コンプレッサの定数（comp_kl は仕事の係数の傾き）
+        if let Some(x) = f("comp_kl") {
+            hi4_core::system::COMP_KL.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(x) = f("comp_psi0") {
+            t.comp.psi_0 = x;
+        }
+        if let Some(x) = f("comp_h") {
+            t.comp.h = x;
+        }
+        if let Some(x) = f("comp_w") {
+            t.comp.w = x;
+        }
+        if let Some(x) = f("comp_d") {
+            t.comp.d_c = x * 1e-3;
+        }
+        if let Some(x) = f("comp_sigma") {
+            t.comp.sigma = x;
+        }
+        if let Some(x) = f("turb_an") {
+            t.turb.a_n = x * 1e-4;
+            t.turb.a_r = 2.0 * x * 1e-4;
+        }
         // 試作：boost_up=1 で，過給圧をスロットルの前で測る
         if f("boost_up") == Some(1.0) {
             t.boost_upstream = true;
