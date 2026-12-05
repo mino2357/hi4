@@ -56,6 +56,15 @@ pub fn injection_rate(inj: &Injection, on: bool, omega: f64) -> f64 {
     inj.m_inj / inj.dtheta_inj * omega.max(0.0) // E-I02
 }
 
+/// 燃焼を与えた形に固定する（S-30 の手順 3．損失の分解の計算し直しだけが使う．角度は圧縮上死点からの角度 [rad]）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ForcedBurn {
+    /// 燃焼の始まり $\theta_s$ と期間 $\Delta\theta_b$ を与える（その場の状態から求め直さない．場合 3）
+    Wiebe { theta_s: f64, dtb: f64 },
+    /// 上死点で，割合 $\eta_b$ の未燃部を，体積と内部エネルギーを変えずに既燃部へ移し，すぐに 1 ゾーンに混ぜる（場合 4）
+    Tdc { eta_b: f64 },
+}
+
 /// 燃焼の設定（S-09 の手順 7．既定は `Combustion::default`）．
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Combustion {
@@ -81,6 +90,8 @@ pub struct Combustion {
     pub c_ig: f64,
     /// 点火時期の制御（S-12 の手順 4〜6）．`None` なら `ignition` に固定
     pub control: Option<IgnitionControl>,
+    /// 燃焼を与えた形に固定する（S-30．既定は `None`：燃焼の式で決める）
+    pub forced: Option<ForcedBurn>,
 }
 
 /// 点火時期の制御の設定（S-12 の手順 4〜7．角度は圧縮上死点からの角度 [rad]．上死点の前は負）．
@@ -216,7 +227,7 @@ pub fn ignition_delay(c: &Combustion, p: f64, t_u: f64) -> f64 {
 
 impl Default for Combustion {
     fn default() -> Self {
-        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3, s_l_fixed: None, octane: 95.0, c_ig: 1.0, control: None }
+        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3, s_l_fixed: None, octane: 95.0, c_ig: 1.0, control: None, forced: None }
     }
 }
 
@@ -506,6 +517,7 @@ impl Acc {
     }
 }
 
+#[derive(Clone)]
 pub struct Cylinder {
     pub cfg: CylinderConfig,
     pub(crate) q: [f64; NQC],
@@ -875,6 +887,55 @@ impl Cylinder {
                 self.burn.ik_stop = f64::NAN;
             }
         }
+        // 上死点での瞬間の燃焼（S-30 の手順 3 の 4．計算し直しの場合 4）：点火と Wiebe の燃焼の代わりに，上死点で 1 回だけ行う
+        if let Some(ForcedBurn::Tdc { eta_b }) = cb.forced {
+            if self.burn.phase != 1 && self.burn.phase != 2 && th >= self.burn.ign_base {
+                let base = self.burn.ign_base;
+                self.burn.ign_base += CYCLE;
+                self.burn.ign_next = self.burn.ign_base + self.burn.ign_cmd;
+                self.burn.theta_s = base;
+                self.burn.dtb = 0.0;
+                self.burn.theta_e = base;
+                self.burn.ik_stop = f64::NAN;
+                self.burn.late = false;
+                let burn = eta_b > 0.0 && !self.st.two;
+                self.burn.misfire = !burn;
+                self.acc.misfire = !burn;
+                self.acc.late = false;
+                self.acc.theta_s = base;
+                self.acc.theta_e = base;
+                if burn {
+                    // 燃焼の始まりの「種」と同じ操作（U と V を変えない．未燃部はエントロピーを保つ）を，割合 η_b で
+                    let st = self.st;
+                    let m = self.q[MU];
+                    let sv = rg.entropy(st.t_u, st.rho_u, &st.y_u, &mut self.warm_u)?;
+                    let yhat = hat_y(rg, &st.y_u, st.y_u[4]);
+                    let eps = eta_b.min(1.0 - 1e-9);
+                    for k in 0..NY {
+                        self.q[YU + k] *= 1.0 - eps;
+                        self.q[YB + k] = eps * m * yhat[k]; // E-Z06
+                    }
+                    self.made[0] += eps * m * (yhat[4] - st.y_u[4]);
+                    self.q[MU] = (1.0 - eps) * m;
+                    self.q[MB] = eps * m;
+                    self.q[SU] = (1.0 - eps) * m * sv;
+                    self.st.two = true;
+                    self.st.t_b = 0.0;
+                    self.state(th, omega, &crate::gas::Gas::air(), real)?;
+                    self.burn.start_iters = self.st.iters;
+                    // すぐに 1 ゾーンに混ぜる（S-09 の燃焼の終わりと同じ）
+                    let before = self.totals();
+                    self.merge();
+                    let after = self.totals();
+                    self.burn.merge_residual = (after.0 - before.0, after.1 - before.1);
+                    self.state(th, omega, &crate::gas::Gas::air(), real)?;
+                }
+                self.burn.phase = 3;
+                self.burn.eta_b = if burn { eta_b } else { 0.0 };
+                self.acc.eta_b = self.burn.eta_b;
+            }
+            return Ok(());
+        }
         // 点火
         if self.burn.phase != 1 && self.burn.phase != 2 && th >= self.burn.ign_next {
             let ign = self.burn.ign_next;
@@ -897,7 +958,12 @@ impl Cylinder {
             self.burn.s_l = s_l;
             self.acc.s_l = s_l;
             self.acc.phi_c = phi;
-            if s_l <= 0.0 || omega <= 0.0 || self.st.two {
+            // 燃焼の始まりと期間を与えた形（S-30 の場合 3）では，失火の判定をしない（実際の解で燃えたサイクルだけに使う）
+            let forced = match cb.forced {
+                Some(ForcedBurn::Wiebe { theta_s, dtb }) => Some((theta_s, dtb)),
+                _ => None,
+            };
+            if (forced.is_none() && s_l <= 0.0) || omega <= 0.0 || self.st.two {
                 // 失火：G，着火遅れ，期間を計算しない（S-09 の手順 1）
                 self.burn.phase = 3;
                 self.burn.misfire = true;
@@ -914,6 +980,10 @@ impl Cylinder {
                 let dtd = cb.c_d * gg.cbrt(); // E-X09
                 let dtb = cb.c_b * gg.cbrt(); // E-X02
                 let theta_s = ign + dtd; // E-X01
+                let (theta_s, dtb) = match forced {
+                    Some((ts, d)) => (base + ts, d),
+                    None => (theta_s, dtb),
+                };
                 // 排気弁の開きの角度（位相は点火の時点で一定とみなす）は上で求めた evo
                 self.burn.theta_s = theta_s;
                 self.burn.dtb = dtb;
@@ -1099,6 +1169,32 @@ impl Cylinder {
         self.st
     }
 
+    /// 筒内の気体と液体の燃料の化学エネルギー $E_{ch}$ [J]（E-LB11．S-30 の手順 2 の 4）：未燃部と既燃部のそれぞれで，その時点の拘束した平衡の組成と
+    /// S-29 の低位発熱量から．`hv` は `RealGas::heating_values` の値（10 種のモルあたりの値 [J/mol] と，燃料の蒸気の値 [J/kg]）．
+    pub fn chem_energy(&self, rg: &RealGas, hv: &([f64; crate::thermo::NS], f64)) -> Result<f64, ThermoFail> {
+        let st = self.st;
+        let mut w = Warm::default();
+        let mut e = 0.0;
+        // 未燃部（1 ゾーンなら筒内の全部）
+        let zone = |m: f64, t: f64, rho: f64, y: [f64; NY], w: &mut Warm| -> Result<f64, ThermoFail> {
+            if m <= 0.0 {
+                return Ok(0.0);
+            }
+            let n = rg.composition(t, rho, &y, w)?;
+            Ok(m * (y[1] * hv.1 + n.iter().zip(&hv.0).map(|(n, q)| n * q).sum::<f64>())) // E-LB11
+        };
+        e += zone(self.q[MU], st.t_u, st.rho_u, st.y_u, &mut w)?;
+        if st.two && self.q[MB] > 0.0 {
+            let mb = self.q[MB];
+            let yb: [f64; NY] = std::array::from_fn(|k| self.q[YB + k] / mb);
+            e += zone(mb, st.t_b, mb / st.v_b, yb, &mut w)?;
+        }
+        // 液体の燃料：H_u = H_{u,f} − h_fg
+        let h_fg = self.cfg.injection.map(|i| i.h_fg).unwrap_or(0.0);
+        e += self.q[FL] * (hv.1 - h_fg);
+        Ok(e)
+    }
+
     /// 作ってからの仕事 $\int p\,dV$ [J]（段の重みで積算）．
     pub fn work_total(&self) -> f64 {
         self.work_sum
@@ -1184,7 +1280,8 @@ impl Cylinder {
         let b = &self.burn;
         let mut ev: [f64; 4] = [f64::NAN; 4];
         if b.phase != 1 && b.phase != 2 {
-            ev[0] = b.ign_next;
+            // 上死点での瞬間の燃焼（S-30）では，点火の代わりに上死点でちょうど切る
+            ev[0] = if matches!(cb.forced, Some(ForcedBurn::Tdc { .. })) { b.ign_base } else { b.ign_next };
         }
         if b.phase == 1 {
             ev[1] = b.theta_s + b.dtb * (-(1.0 - cb.seed).ln() / cb.a_w).powf(1.0 / (cb.m_w + 1.0)); // x_b = δ になる角度（E-X04 の逆）

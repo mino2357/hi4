@@ -161,6 +161,8 @@ pub struct SystemParts {
     pub recirc: Option<crate::turbo::Recirc>,
     /// 損失の内訳を入れる（S-29．既定は切．6 成分の気体と機関が要る）
     pub losses: bool,
+    /// 仕事で見た損失の分解を入れる（S-30．既定は切．損失の内訳と，回転数が一定の運転が要る）
+    pub loss_split: bool,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -365,6 +367,73 @@ pub struct System {
     /// 再循環弁（S-25）：設定，開いているか，ステップの初めの値，開いた回数と閉じた回数とステップの初めの値
     recirc: Option<RecircRt>,
     loss: Option<LossRt>,
+    split: Option<SplitRt>,
+}
+
+/// 気筒 1 つの閉じた区間（吸気弁の閉じから排気弁の開きまで）の記録（S-30 の手順 2）．
+#[derive(Clone)]
+pub struct ClosedRecord {
+    /// 吸気弁の閉じと排気弁の開きの，気筒のクランク角 [rad]（燃焼の上死点が $2\pi$ の倍数）
+    pub th_ivc: f64,
+    pub th_evo: f64,
+    /// 実際の解の図示仕事 $W_c^{(1)}$（E-LB01）[J]，その間に筒内で出た化学エネルギー $E_{rel}$（E-LB11）[J]，その間に噴いた質量 [kg]
+    pub w_c1: f64,
+    pub e_rel: f64,
+    pub m_inj: f64,
+    /// 噴射の始まりが閉じた区間の中にあった（計算し直せない．S-30 の手順 3 の 5）
+    pub inj_inside: bool,
+    /// 実際の燃焼：始まり（上死点からの角度）[rad]，期間 [rad]，燃えた割合，燃えなかったか（失火，遅れて燃えない）
+    pub theta_s: f64,
+    pub dtb: f64,
+    pub eta_b: f64,
+    pub misfire: bool,
+    /// 吸気弁の閉じの時点：筒内の気体の質量 [kg]，温度 [K]，$c_v$，$R$ [J/(kg·K)]，液体の燃料の質量 [kg]，体積 [m³]．上死点と排気弁の開きの体積 [m³]
+    pub m: f64,
+    pub t: f64,
+    pub cv: f64,
+    pub r: f64,
+    pub m_liquid: f64,
+    pub v_ivc: f64,
+    pub v_tdc: f64,
+    pub v_evo: f64,
+    /// 閉じた区間のステップの数
+    pub steps: usize,
+    snap: Box<Cylinder>,
+    th_sys: f64,
+    omega: f64,
+    dts: Vec<f64>,
+    w0: f64,
+    u0: f64,
+}
+
+/// 計算し直しの場合（S-30 の手順 3）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReplayCase {
+    /// 何も理想に戻さない（場合 1）
+    Actual,
+    /// 壁への熱を 0．燃焼の始まりと期間は実際の値（場合 3）
+    NoWallHeat,
+    /// 壁への熱を 0．上死点での瞬間の燃焼（場合 4）
+    InstantTdc,
+}
+
+/// 計算し直しの結果：閉じた区間の図示仕事 [J]，筒内の全エネルギー（液体の燃料を含む）の変化 [J]，排気弁の開きの時点の質量（液体を含む），
+/// 内部エネルギー，成分，燃えた割合，ステップの数．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Replay {
+    pub work: f64,
+    pub du: f64,
+    pub mass: f64,
+    pub energy: f64,
+    pub y: [f64; NY],
+    pub eta_b: f64,
+    pub steps: usize,
+}
+
+/// 損失の分解の状態（S-30）：気筒ごとの，開いている記録（吸気弁の閉じから）と，最も新しい記録．
+struct SplitRt {
+    open: Vec<Option<ClosedRecord>>,
+    last: Vec<Option<ClosedRecord>>,
 }
 
 /// 損失の内訳の状態（S-29）．
@@ -494,7 +563,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc, losses } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc, losses, loss_split } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
@@ -763,7 +832,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default() }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, split: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         for (t, sc) in s.turbs.iter_mut().zip(scrolls) {
             t.scroll = sc;
         }
@@ -777,6 +846,15 @@ impl System {
             rt.snap = s.loss_totals();
             rt.inj = s.cyls.iter().map(|c| c.injected_total()).collect();
             s.loss = Some(rt);
+        }
+        // 損失の分解（S-30 の手順 1）
+        if loss_split {
+            let fixed = s.engine.is_some_and(|e| e.dynamics.is_none_or(|d| matches!(d.dyno, Dyno::Fixed)));
+            if !(s.loss.is_some() && fixed) {
+                return Err(SystemError::Config("損失の分解：損失の内訳を入れた，回転数が一定の運転だけ"));
+            }
+            let n = s.cyls.len();
+            s.split = Some(SplitRt { open: vec![None; n], last: vec![None; n] });
         }
         s.comps = compressors.into_iter().map(|c| CompRt { c, mdot: c.mdot0, m0: c.mdot0, k: 0.0, st: Default::default(), warm: Warm::default(), rev: 0.0, rev0: 0.0 }).collect();
         let n_cyl = s.cyls.len();
@@ -1001,6 +1079,183 @@ impl System {
         l.acc = [0.0; 7];
         l.snap = now;
         l.inj = inj_now;
+    }
+
+    /// 損失の分解：ステップの終わりに，気筒ごとの閉じた区間の記録を進める（S-30 の手順 2）．
+    fn split_track(&mut self, dt: f64) {
+        let (Some(_), Some(en), Some(rg), Some(hv)) = (self.split.as_ref(), self.engine, self.real.clone(), self.loss.as_ref().map(|l| l.hv)) else { return };
+        let tol = 1e-6 * en.dtheta_max;
+        let near = |a: f64, b: f64| {
+            let d = (a - b).rem_euclid(CYCLE);
+            d < tol || CYCLE - d < tol
+        };
+        for i in 0..self.cyls.len() {
+            let c = &self.cyls[i];
+            let th = self.rot[0] - c.cfg.offset;
+            let ivc = c.cfg.intake.theta_o + c.cfg.intake.phase.value(en.rpm, en.load) + c.cfg.intake.duration;
+            let evo = c.cfg.exhaust.theta_o + c.cfg.exhaust.phase.value(en.rpm, en.load);
+            let u_now = c.totals().1 + c.liquid_fuel() * c.liquid_enthalpy();
+            let split = self.split.as_mut().expect("損失の分解");
+            if let Some(rec) = split.open[i].as_mut() {
+                rec.dts.push(dt);
+                if near(th, evo) {
+                    let mut rec = split.open[i].take().expect("開いている記録");
+                    rec.th_evo = th;
+                    rec.steps = rec.dts.len();
+                    rec.w_c1 = c.work_total() - rec.w0; // E-LB01
+                    rec.m_inj = c.injected_total() - rec.snap.injected_total();
+                    rec.inj_inside = rec.m_inj > 0.0 && !rec.snap.inj_on;
+                    // 実際の燃焼：燃焼の終わりが排気弁の開きと同じステップなら，まだ 2 ゾーンのまま（混ぜるのは次のステップの初め）
+                    let b = c.burn;
+                    let cb = c.cfg.combustion;
+                    let burned = cb.is_some() && (b.phase == 2 || (b.phase == 3 && !b.misfire && !b.late && b.eta_b > 0.0));
+                    rec.misfire = !burned;
+                    if let (true, Some(cb)) = (burned, cb) {
+                        rec.theta_s = b.theta_s - (b.ign_base - CYCLE);
+                        rec.dtb = b.dtb;
+                        rec.eta_b = if b.phase == 2 { crate::cylinder::wiebe_fraction(&cb, th.min(b.theta_e), b.theta_s, b.dtb) } else { b.eta_b };
+                    }
+                    // E-LB11：筒内で出た化学エネルギー（求まらなければ記録を捨てる）
+                    let h_fg = c.cfg.injection.map(|x| x.h_fg).unwrap_or(0.0);
+                    if let (Ok(e0), Ok(e1)) = (rec.snap.chem_energy(&rg, &hv), c.chem_energy(&rg, &hv)) {
+                        rec.e_rel = e0 - e1 + (hv.1 - h_fg) * rec.m_inj; // E-LB11
+                        split.last[i] = Some(rec);
+                    }
+                }
+            }
+            if near(th, ivc) {
+                // 吸気弁の閉じ：気筒の状態の写しを取る（1 ゾーン．液体の燃料，燃焼と点火時期の制御の状態，積算を含む）
+                let st = c.st;
+                let mut w = Warm::default();
+                let Ok(pr) = rg.props(st.t_u, st.rho_u, &st.y_u, &mut w) else { continue };
+                let g = &c.cfg.geom;
+                split.open[i] = Some(ClosedRecord {
+                    th_ivc: th,
+                    th_evo: f64::NAN,
+                    w_c1: 0.0,
+                    e_rel: 0.0,
+                    m_inj: 0.0,
+                    inj_inside: false,
+                    theta_s: f64::NAN,
+                    dtb: f64::NAN,
+                    eta_b: 0.0,
+                    misfire: true,
+                    m: c.q[crate::cylinder::MU],
+                    t: st.t_u,
+                    cv: pr.cv,
+                    r: pr.r,
+                    m_liquid: c.liquid_fuel(),
+                    v_ivc: st.v,
+                    v_tdc: g.volume(0.0),
+                    v_evo: g.volume(evo),
+                    steps: 0,
+                    snap: Box::new(c.clone()),
+                    th_sys: self.rot[0],
+                    omega: self.rot[1],
+                    dts: vec![],
+                    w0: c.work_total(),
+                    u0: u_now,
+                });
+            }
+        }
+    }
+
+    /// 気筒 `i` の最も新しい閉じた区間の記録（S-30）．無ければ None．
+    pub fn closed_record(&self, i: usize) -> Option<&ClosedRecord> {
+        self.split.as_ref().and_then(|s| s.last.get(i)).and_then(|r| r.as_ref())
+    }
+
+    /// 気筒 `i` の閉じた区間を，筒内だけで計算し直す（S-30 の手順 3）：その気筒 1 つだけの系を作り，吸気弁の閉じの時点の状態の写しから，
+    /// 記録した同じ刻みで排気弁の開きまで進める．筒内の式と時間積分は，もとの計算と同じコードを通る．
+    pub fn closed_replay(&self, i: usize, case: ReplayCase) -> Result<Replay, SystemError> {
+        let rec = self.closed_record(i).ok_or(SystemError::Config("損失の分解：閉じた区間の記録がまだ無い"))?;
+        if rec.inj_inside {
+            return Err(SystemError::Config("損失の分解：噴射の始まりが閉じた区間の中にある設定は計算し直せない"));
+        }
+        let en = self.engine.ok_or(SystemError::Config("損失の分解：機関が要る"))?;
+        let rg = self.real.clone().ok_or(SystemError::Config("損失の分解：6 成分の気体が要る"))?;
+        // 弁が閉じているので，管の状態は効かない．端のセルの小さい管を 2 本つなぐ（刻みの上限は，もとの計算の刻みより長い）
+        let pipe = || {
+            let mut c = PipeConfig::uniform(self.gas, 3, 0.6, 0.005);
+            c.real = Some(rg.clone());
+            // 系の「反応を入れるか」は最初の管の設定から決まる（筒内の既燃部の反応速度もそれに従う）ので，もとの系に合わせる
+            c.reactions = self.reactions;
+            (c, vec![Prim { rho: 101_325.0 / (rg.r_air() * 300.0), u: 0.0, p: 101_325.0, y: crate::Y_AIR }; 3])
+        };
+        let mut cyl = (*rec.snap).clone();
+        match case {
+            ReplayCase::Actual => {}
+            ReplayCase::NoWallHeat | ReplayCase::InstantTdc => {
+                cyl.cfg.wall = None;
+                if let Some(cb) = cyl.cfg.combustion.as_mut() {
+                    cb.forced = match (case, rec.misfire) {
+                        // 燃えなかったサイクルは，瞬間の燃焼でも何も移さない．壁の熱を切った場合は燃焼の式のまま
+                        (ReplayCase::InstantTdc, true) => Some(crate::cylinder::ForcedBurn::Tdc { eta_b: 0.0 }),
+                        (ReplayCase::InstantTdc, false) => Some(crate::cylinder::ForcedBurn::Tdc { eta_b: rec.eta_b }),
+                        (_, false) => Some(crate::cylinder::ForcedBurn::Wiebe { theta_s: rec.theta_s, dtb: rec.dtb }),
+                        (_, true) => None,
+                    };
+                }
+            }
+        }
+        let init = CylinderInit { p: 101_325.0, t: 300.0, y: crate::Y_AIR, burned: None };
+        let mut mini = System::build(SystemParts {
+            pipes: vec![pipe(), pipe()],
+            cylinders: vec![(cyl.cfg.clone(), init)],
+            links: vec![[Link::Fixed(EndConfig::closed()), Link::Cylinder { index: 0, intake: true }], [Link::Cylinder { index: 0, intake: false }, Link::Fixed(EndConfig::closed())]],
+            engine: Some(en),
+            gas: Some(self.gas),
+            real: Some(rg),
+            reactions: self.reactions,
+            ..Default::default()
+        })?;
+        mini.cyls[0] = cyl;
+        mini.rot = [rec.th_sys, rec.omega, 0.0];
+        mini.rot0 = mini.rot;
+        mini.ex_next = f64::INFINITY;
+        let mut steps = 0;
+        for &dt in &rec.dts {
+            if case == ReplayCase::Actual {
+                // 場合 1 は，もとの計算と同じ刻みをそのまま通る
+                if mini.step_once(dt)? != dt {
+                    return Err(SystemError::Config("損失の分解：計算し直しの刻みが，もとの計算と合わない"));
+                }
+                steps += 1;
+            } else {
+                // 理想に戻した場合は，出来事（上死点での瞬間の燃焼）で刻みが分かれることがある
+                let mut left = dt;
+                while left > 1e-12 * dt {
+                    left -= mini.step_once(left)?;
+                    steps += 1;
+                }
+            }
+        }
+        let c = &mini.cyls[0];
+        let (m, u, y) = c.totals();
+        let energy = u + c.liquid_fuel() * c.liquid_enthalpy();
+        let eta_b = match (c.cfg.combustion, c.burn.phase) {
+            (Some(cb), 2) => crate::cylinder::wiebe_fraction(&cb, (mini.rot[0] - c.cfg.offset).min(c.burn.theta_e), c.burn.theta_s, c.burn.dtb),
+            _ => c.burn.eta_b,
+        };
+        Ok(Replay { work: c.work_total() - rec.w0, du: energy - rec.u0, mass: m + c.liquid_fuel(), energy, y, eta_b, steps })
+    }
+
+    /// 仕事で見た損失の分解（S-30 の手順 4，5）：各気筒の最も新しい閉じた区間の記録を計算し直し，系の最も新しいサイクルの損失の内訳と組み合わせる．
+    pub fn loss_split(&self) -> Result<crate::loss::LossSplit, SystemError> {
+        let rec = *self.loss_series().last().ok_or(SystemError::Config("損失の分解：損失の内訳の記録がまだ無い"))?;
+        let n = self.cyls.len();
+        let (mut w, mut e_rel, mut gamma) = ([0.0; 4], 0.0, 0.0);
+        for i in 0..n {
+            let r = self.closed_record(i).ok_or(SystemError::Config("損失の分解：閉じた区間の記録がまだ無い"))?;
+            w[0] += r.w_c1; // E-LB01
+            w[1] += self.closed_replay(i, ReplayCase::NoWallHeat)?.work; // E-LB02
+            w[2] += self.closed_replay(i, ReplayCase::InstantTdc)?.work; // E-LB03
+            w[3] += crate::loss::frozen_work(r.m, r.t, r.cv, r.r, [r.v_ivc, r.v_tdc, r.v_evo], r.e_rel); // E-LB04
+            e_rel += r.e_rel;
+            gamma += (1.0 + r.r / r.cv) / n as f64;
+        }
+        let eps_c = self.cyls[0].cfg.geom.cr;
+        Ok(crate::loss::split(w, e_rel, &rec, eps_c, gamma))
     }
 
     /// 損失の内訳の記録（古い順．S-29）．入れていなければ空．
@@ -1362,6 +1617,14 @@ impl System {
                 if d > tol {
                     dt = dt.min(d / w0);
                 }
+                // 損失の分解を入れたときは，排気弁の開きでもちょうど切る（S-30 の手順 1）
+                if self.split.is_some() {
+                    let ev = &c.cfg.exhaust;
+                    let d = (ev.theta_o + ev.phase.value(en.rpm, en.load) - (th - c.cfg.offset)).rem_euclid(crate::engine::CYCLE);
+                    if d > tol {
+                        dt = dt.min(d / w0);
+                    }
+                }
             }
         }
         for i in 0..self.pipes.len() {
@@ -1706,6 +1969,7 @@ impl System {
             }
         }
         self.cycle_records(theta_start, self.rot[0], dt);
+        self.split_track(dt);
         // 系のサイクルの区切り（θ0 + 4πk）
         if let Some(en) = self.engine {
             if self.rot[0] >= self.ex_next - 1e-6 * en.dtheta_max {

@@ -88,6 +88,8 @@ pub struct Inline4 {
     pub throttle_move: Option<(f64, f64, f64)>,
     /// 損失の内訳を入れる（S-29．既定は切）
     pub losses: bool,
+    /// 仕事で見た損失の分解を入れる（S-30．既定は切．`losses` と回転数が一定の運転が要る）
+    pub loss_split: bool,
 }
 
 /// 4 気筒の系の過給の設定（S-22 の手順 3，4，6．既定は推定）．
@@ -256,6 +258,7 @@ impl Inline4 {
             turbo: None,
             throttle_move: None,
             losses: false,
+            loss_split: false,
         }
     }
 
@@ -418,6 +421,7 @@ impl Inline4 {
             sensors,
             fuel: self.fuel.clone(),
             losses: self.losses,
+            loss_split: self.loss_split,
             ..Default::default()
         })
     }
@@ -602,6 +606,7 @@ impl Inline4 {
             sensors,
             fuel: self.fuel.clone(),
             losses: self.losses,
+            loss_split: self.loss_split,
             compressors: vec![crate::turbo::Compressor { inlet: 1, outlet: 2, cfg: tc.comp, omega: w0, mdot0: 0.0 }],
             turbines: vec![crate::turbo::Turbine { inlet: 3, inlet2: twin.map(|t| t.1), outlet: 4, cfg: tc.turb, omega: w0 }],
             valves,
