@@ -220,7 +220,6 @@ fn loss_split_none_errors_off() {
 /// 重い条件（`npm run verify:long`．S-30 のテストの 8）：4 気筒の過給の系の 3 サイクル目で，K-138 を 4 気筒とも．
 #[test]
 fn long_k138_inline4_turbo() {
-    use hi4_core::{IgnitionControl, Inline4, TurboSetup};
     let valve = |o: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
     let comb = Combustion { control: Some(IgnitionControl::default()), ..Default::default() };
     let c = CylinderConfig { name: "気筒".into(), geom: Geometry { bore: 0.086, stroke: 0.086, rod: 0.1435, cr: 10.0 }, offset: 0.0, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028), combustion: Some(comb), wall: Some(CylinderWall::default()), injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }) };
@@ -241,4 +240,120 @@ fn long_k138_inline4_turbo() {
     let sp = s.loss_split().unwrap();
     println!("4 気筒（過給）の分解：{sp:?}");
     assert!(sp.d_rest.is_some());
+}
+
+fn log_line(name: &str, line: &str) {
+    use std::io::Write;
+    println!("{line}");
+    if let Ok(dir) = std::env::var("HI4_OUT") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{dir}/{name}")) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+use hi4_core::{IgnitionControl, Inline4, TurboSetup};
+
+/// 4 気筒の全負荷を 16 サイクル回し，16 サイクル目の分解を記録する．気筒の平均の点火時期を返す．
+fn split_case(name: &str, rpm: f64, turbo: bool, comb: Combustion) -> f64 {
+    let valve = |o: f64, d: f64| Valve { theta_o: o.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v: d, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
+    let c = CylinderConfig { name: "気筒".into(), geom: Geometry { bore: 0.086, stroke: 0.086, rod: 0.1435, cr: 10.0 }, offset: 0.0, intake: valve(350.0, 0.033), exhaust: valve(140.0, 0.028), combustion: Some(comb), wall: Some(CylinderWall::default()), injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }) };
+    let mut e = Inline4::new(c, Y_AIR, Some(RealGas::default()));
+    e.rpm = rpm;
+    e.reactions = true;
+    e.dynamics = Some(Dynamics::new(Dyno::Fixed));
+    e.losses = true;
+    e.loss_split = true;
+    if turbo {
+        e.turbo = Some(TurboSetup::default());
+    }
+    let mut s = e.build().unwrap();
+    let t0 = std::time::Instant::now();
+    let period = 4.0 * PI / (rpm * PI / 30.0);
+    for _ in 0..16 {
+        s.step(period).unwrap();
+    }
+    let t_run = t0.elapsed().as_secs_f64();
+    let t1 = std::time::Instant::now();
+    let sp = s.loss_split().unwrap();
+    let t_split = t1.elapsed().as_secs_f64();
+    let r = *s.loss_series().last().unwrap();
+    let recs: Vec<_> = (0..4).map(|i| *s.cylinder(i).cycle_series().last().unwrap()).collect();
+    let ign = recs.iter().map(|x| x.theta_ign).sum::<f64>() / 4.0;
+    let t50 = recs.iter().filter_map(|x| x.theta_50).sum::<f64>() / 4.0;
+    let ik = recs.iter().map(|x| x.ik_e).fold(0.0, f64::max);
+    let pc = |x: Option<f64>| 100.0 * x.unwrap_or(f64::NAN);
+    let prod = r.eta_comb.unwrap_or(f64::NAN) * r.eta_ig.unwrap_or(f64::NAN);
+    log_line(
+        "split.txt",
+        &format!(
+            "{name}（16 サイクル目，{t_run:.0} s，分解 {t_split:.2} s）：点火 {:.2}°，θ_50 {:.2}°，I_K,e の最大 {ik:.3}；γ {:.4}，η_otto {:.2} %，未燃 {:.2} %，冷却 {:.2} %，時間 {:.2} %，気体の性質 {:.2} %，弁の時期とガス交換 {:.2} %，残り {:+.3} %，η_comb η_ig {:.2} %；W_c1 {:.1} J，W_c3 {:.1} J，W_c4 {:.1} J，W_c5 {:.1} J，E_rel {:.1} J，E_f {:.1} J",
+            ign.to_degrees(),
+            t50.to_degrees(),
+            sp.gamma,
+            100.0 * sp.eta_otto,
+            pc(sp.d_ub),
+            pc(sp.d_cool),
+            pc(sp.d_time),
+            pc(sp.d_gas),
+            pc(sp.d_open),
+            pc(sp.d_rest),
+            100.0 * prod,
+            sp.w_c1,
+            sp.w_c3,
+            sp.w_c4,
+            sp.w_c5,
+            sp.e_rel,
+            r.e_fuel
+        ),
+    );
+    ign
+}
+
+/// 測ること（S-30 の 1〜3．予測として記録．判定しない．重いので手で走らせる）：4 気筒（NA と過給．3000 rpm と 2000 rpm，全負荷）の 16 サイクル目の分解，
+/// NA 3000 rpm で点火時期を制御の値から 10° 遅らせたときの分解，速さ．
+#[test]
+#[ignore]
+fn measure_loss_split() {
+    let ctl = || Combustion { control: Some(IgnitionControl::default()), ..Default::default() };
+    std::thread::scope(|sc| {
+        sc.spawn(|| {
+            let ign = split_case("NA 3000 rpm 全負荷", 3000.0, false, ctl());
+            split_case("NA 3000 rpm 全負荷（点火を 10° 遅角．固定）", 3000.0, false, Combustion { ignition: ign + 10f64.to_radians(), control: None, ..Default::default() });
+        });
+        sc.spawn(|| {
+            split_case("NA 2000 rpm 全負荷", 2000.0, false, ctl());
+            split_case("過給 3000 rpm 全負荷", 3000.0, true, ctl());
+            split_case("過給 2000 rpm 全負荷", 2000.0, true, ctl());
+        });
+    });
+    // 速さ：分解を入れたときと切ったときの 1 ステップの時間（速い系，2 サイクル）と，計算し直し 1 回の時間
+    for on in [false, true] {
+        let mut s = build(Setup { split: on, ..Default::default() }).unwrap();
+        let t0 = std::time::Instant::now();
+        s.step(2.0 * CYCLE_T).unwrap();
+        log_line("split.txt", &format!("速さ（1 気筒の速い系．損失の分解 {on}）：1 ステップ {:.2} µs（{} ステップ）", t0.elapsed().as_secs_f64() / s.steps() as f64 * 1e6, s.steps()));
+        if on {
+            let steps = s.closed_record(0).unwrap().steps;
+            for (name, case) in [("何も変えない", ReplayCase::Actual), ("壁の熱を切る", ReplayCase::NoWallHeat), ("上死点で一度に燃やす", ReplayCase::InstantTdc)] {
+                let t0 = std::time::Instant::now();
+                let n = 20;
+                for _ in 0..n {
+                    std::hint::black_box(s.closed_replay(0, case).unwrap());
+                }
+                log_line("split.txt", &format!("速さ（計算し直し 1 回．{name}．閉じた区間 {steps} ステップ）：{:.2} ms", t0.elapsed().as_secs_f64() / n as f64 * 1e3));
+            }
+        }
+    }
+}
+
+/// 測ること（S-30 の 2 の続き．記録）：NA 3000 rpm 全負荷で，点火時期を固定して振る（上死点前 20°，10°）．
+#[test]
+#[ignore]
+fn measure_loss_split_ignition() {
+    std::thread::scope(|sc| {
+        for deg in [-20.0f64, -10.0] {
+            sc.spawn(move || split_case(&format!("NA 3000 rpm 全負荷（点火 {deg:.0}°．固定）"), 3000.0, false, Combustion { ignition: deg.to_radians(), control: None, ..Default::default() }));
+        }
+    });
 }
