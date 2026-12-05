@@ -293,3 +293,4 @@
 | `docs/changes/2026-12-05-impl-stage7a.md` | 5164 |
 | `docs/changes/2026-12-05-impl-stage7b.md` | 7438 |
 | `docs/changes/2026-12-05-req-ext-draft.md` | 1897 |
+| `docs/changes/2026-12-05-req-ext-sources.md` | 3126 |
