@@ -64,14 +64,43 @@ pub fn critical_ratio(g: f64) -> f64 {
     (2.0 / (g + 1.0)).powf(g / (g - 1.0))
 }
 
+/// 比熱比だけで決まる値（臨界の圧力比と，チョークしたときの $\Psi$）．管端と合流部の反復の中で同じ比熱比で何度も呼ばれるので，
+/// 最後に使った 2 つの比熱比の値を覚えておく（冪を求め直さない．値は求め直したときとビットまで同じ）．
+#[inline]
+fn psi_consts(g: f64) -> (f64, f64) {
+    use std::cell::Cell;
+    thread_local! {
+        static LAST: Cell<[(u64, f64, f64); 2]> = const { Cell::new([(0, 0.0, 0.0); 2]) };
+    }
+    LAST.with(|c| {
+        let v = c.get();
+        let k = g.to_bits();
+        if v[0].0 == k {
+            return (v[0].1, v[0].2);
+        }
+        if v[1].0 == k {
+            c.set([v[1], v[0]]);
+            return (v[1].1, v[1].2);
+        }
+        let (rc, ch) = (critical_ratio(g), g.sqrt() * (2.0 / (g + 1.0)).powf((g + 1.0) / (2.0 * (g - 1.0))));
+        c.set([(k, rc, ch), v[0]]);
+        (rc, ch)
+    })
+}
+
 /// E-O02：圧縮性のオリフィスの流量の関数 $\Psi(r)$（$0 \le r \le 1$ で使う）．
+/// 亜臨界の枝は，$r^{2/\gamma} - r^{(\gamma+1)/\gamma} = x^2\,(1 - r^{(\gamma-1)/\gamma})$（$x = r^{1/\gamma}$）の形で求める：
+/// $\ell = \ln r$ を `ln_1p(r − 1)` で，$1 - r^{(\gamma-1)/\gamma}$ を `−expm1` で求めるので，$r \to 1$（流れが止まる所）で桁落ちしない．
 #[inline]
 pub fn psi_fn(g: f64, r: f64) -> f64 {
-    let rc = critical_ratio(g);
+    let (rc, choked) = psi_consts(g);
     if r > rc {
-        (2.0 * g / (g - 1.0) * (r.powf(2.0 / g) - r.powf((g + 1.0) / g))).max(0.0).sqrt()
+        let l = (r - 1.0).ln_1p();
+        let x = (l / g).exp();
+        let d = -((1.0 - 1.0 / g) * l).exp_m1();
+        (2.0 * g / (g - 1.0) * x * x * d).max(0.0).sqrt()
     } else {
-        g.sqrt() * (2.0 / (g + 1.0)).powf((g + 1.0) / (2.0 * (g - 1.0)))
+        choked
     }
 }
 
@@ -87,10 +116,13 @@ fn wave(gas: &Gas, c: &Prim, p: f64) -> (f64, f64) {
         let r = p / c.p;
         (f, c.rho * (r + k) / (k * r + 1.0))
     } else {
+        // 膨張波：$r^z$（$z = (\gamma-1)/(2\gamma)$）を 1 回だけ求め，密度の $r^{1/\gamma}$ は $r/(r^z)^2$ とする
         let ac = gas.sound(c.rho, c.p);
         let z = (g - 1.0) / (2.0 * g);
-        let f = 2.0 * ac / (g - 1.0) * ((p / c.p).powf(z) - 1.0);
-        (f, c.rho * (p / c.p).powf(1.0 / g))
+        let r = p / c.p;
+        let rz = r.powf(z);
+        let f = 2.0 * ac / (g - 1.0) * (rz - 1.0);
+        (f, c.rho * r / (rz * rz))
     }
 }
 

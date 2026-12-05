@@ -23,7 +23,11 @@ fn parts(throttle: Option<ThrottleMove>, recirc: bool, closed: bool) -> SystemPa
     let wall = (!closed).then_some(VolumeWall { h: 5e4, area: 0.05, tw: 1100.0 });
     let atm = if closed { 5e-3 } else { 1e12 };
     let n = 6;
-    let pipe = (PipeConfig::uniform(air(), n, 0.3, 0.04), vec![Prim { rho: P_ATM / (air().r * 300.0), u: 0.0, p: P_ATM, y: Y_AIR }; n]);
+    let mut pipe = (PipeConfig::uniform(air(), n, 0.3, 0.04), vec![Prim { rho: P_ATM / (air().r * 300.0), u: 0.0, p: P_ATM, y: Y_AIR }; n]);
+    // 比べるために，環境変数で CFL 数を替えられる（既定は設定のまま．S-31 の測ることの 4）
+    if let Some(c) = std::env::var("HI4_CFL").ok().and_then(|v| v.parse().ok()) {
+        pipe.0.cfl = c;
+    }
     let mut en = Engine::new(3000.0);
     en.theta0 = 0.0;
     let w0 = rpm(150e3);

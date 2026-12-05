@@ -118,7 +118,8 @@ pub struct Inline4 {
     /// 排気の枝管，集合管，尾管の壁の熱（S-31．壁温 [K] に固定，倍率 1．既定は無し）
     pub exhaust_wall: Option<f64>,
     /// 触媒の担体（S-31 の手順 5．NA は集合管，過給は尾管に置く．既定は無し）
-    pub catalyst: Option<Catalyst>,
+    pub catalyst: Option<Catalyst>,    /// 管の CFL 数（E-P12．既定 0.5．S-31 の標準の設定は 0.8）
+    pub cfl: f64,
 }
 
 /// 4 気筒の系の過給の設定（S-22 の手順 3，4，6．既定は推定）．
@@ -284,13 +285,14 @@ impl Inline4 {
         e.friction = true;
         e.exhaust_wall = Some(900.0);
         e.catalyst = Some(Catalyst::at(0.5));
+        e.cfl = 0.8;
         e
     }
 
     /// 標準の設定（S-31）の過給：NA の設定に，過給機（S-22 の既定），インタークーラ，過給圧の制御（比例 2，積分 0.2，下限 1），簡易計算の排気の温度 1250 K．触媒は尾管．
     pub fn standard_turbo() -> Self {
         let mut e = Self::standard_na();
-        e.turbo = Some(TurboSetup { intercooler: Some(Intercooler::default()), t03: 1250.0, k_p: 2.0, k_wg: 0.2, psi_wg: 1.0, ..Default::default() });
+        e.turbo = Some(TurboSetup { intercooler: Some(Intercooler::default()), t03: 1250.0, eta_v: 1.10, k_p: 2.0, k_wg: 0.2, psi_wg: 1.0, ..Default::default() });
         e.catalyst = Some(Catalyst::at(0.3));
         e
     }
@@ -329,6 +331,7 @@ impl Inline4 {
             friction: false,
             exhaust_wall: None,
             catalyst: None,
+            cfl: 0.5,
         }
     }
 
@@ -339,7 +342,7 @@ impl Inline4 {
         let v_d = 4.0 * (g.volume(PI) - g.vc());
         let phi = self.cylinder.injection.and_then(|i| i.phi_target).unwrap_or(1.0);
         let af_st = self.real.as_ref().map_or(14.7, |r| r.af_st());
-        let inp = crate::turbo::SimpleInput { comp: t.comp, turb: t.turb, eta_m: t.eta_m, a_wg_max: t.a_wg_max, p01: self.p_atm, t01: self.t_atm, p4: self.p_atm, t03: t.t03, p_target: t.p_target, eta_v: t.eta_v, v_d, rpm: self.rpm, phi, af_st, gas: Gas::air() };
+        let inp = crate::turbo::SimpleInput { comp: t.comp, turb: t.turb, eta_m: t.eta_m, a_wg_max: t.a_wg_max, p01: self.p_atm, t01: self.t_atm, p4: self.p_atm, t03: t.t03, p_target: t.p_target, eta_v: t.eta_v, v_d, rpm: self.rpm, phi, af_st, gas: Gas::air(), t_st: t.intercooler.map(|ic| ic.tw) };
         Some(inp.solve())
     }
 
@@ -351,6 +354,17 @@ impl Inline4 {
         self.exhaust_branches.iter_mut().for_each(s);
         s(&mut self.exhaust_pipe);
         self
+    }
+
+    /// 全部の管に CFL 数を入れる（E-P12．S-31 の手順 8）．
+    fn apply_cfl(&self, pipes: &mut [(PipeConfig, Vec<Prim>)]) -> Result<(), SystemError> {
+        if !(self.cfl > 0.0 && self.cfl <= 1.0) {
+            return Err(SystemError::Config("CFL 数は 0 より大きく 1 以下"));
+        }
+        for (c, _) in pipes.iter_mut() {
+            c.cfl = self.cfl;
+        }
+        Ok(())
     }
 
     /// 排気の管（番号の範囲）に壁の熱を入れる（S-31．壁温は一定，倍率 1）．
@@ -522,6 +536,7 @@ impl Inline4 {
             }
             self.insert_catalyst(&mut pipes, &mut volumes, &mut links, 9, &cat)?;
         }
+        self.apply_cfl(&mut pipes)?;
         let mut sensors = vec![];
         if let Some((dist, cfg)) = self.sensor {
             let (c, init) = &pipes[9];
@@ -708,6 +723,7 @@ impl Inline4 {
         if let Some(cat) = self.catalyst {
             self.insert_catalyst(&mut pipes, &mut volumes, &mut links, Self::PIPE_TAIL_TURBO, &cat)?;
         }
+        self.apply_cfl(&mut pipes)?;
         let mut sensors = vec![];
         if let Some((dist, cfg)) = self.sensor {
             let pipe = if tc.sensor_downstream { Self::PIPE_TAIL_TURBO } else { 9 };

@@ -562,6 +562,11 @@ impl RealGas {
     /// 温度，密度，組成での量（E-H01 の左辺，E-H02，E-H04）．
     pub fn props(&self, t: f64, rho: f64, y: &[f64; NY], warm: &mut Warm) -> Result<Props, ThermoFail> {
         stub!();
+        if t <= self.t_lo {
+            // 低温：組成は代数の解（温度に依らない）．平衡を解かないので，Gibbs の関数は要らない
+            let (b, nco, nno, _) = self.elements(y);
+            return Ok(self.props_low(t, y, &Self::algebraic(&b, nco, nno)));
+        }
         let at = AtT::new(t);
         let n = self.composition_at(&at, t, rho, y, warm)?;
         let yf = y[1].max(0.0);
@@ -582,6 +587,37 @@ impl RealGas {
             }
         }
         Ok(Props { e, r: RU * nt + yf * RU / self.m_f, cv, n, e_abs })
+    }
+
+    /// 低温（$T \le T_{lo}$）の量：組成 `alg`（代数の解）を与えて，使う種の $h$ と $c_p$ の多項式だけを計算する．
+    /// 式と足す順は `props` と同じ（値はビットまで同じ）．
+    #[inline]
+    fn props_low(&self, t: f64, y: &[f64; NY], alg: &[f64; NS]) -> Props {
+        let mut c = self.count.get();
+        c.low += 1;
+        self.count.set(c);
+        let yf = y[1].max(0.0);
+        let (mut e, mut cv) = if yf > 0.0 {
+            (yf * (h_rt(&self.fuel, t) - 1.0) * RU * t / self.m_f, yf * (cp_r(&self.fuel, t) - 1.0) * RU / self.m_f)
+        } else {
+            (0.0, 0.0)
+        };
+        let (it, k) = (1.0 / t, if t < 1000.0 { 0 } else { 1 });
+        let mut nt = 0.0;
+        let mut e_abs = e.abs();
+        for j in 0..NS {
+            if alg[j] != 0.0 {
+                let (c, a) = (&POLY[j][k], &COEF[j][k]);
+                let h = c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * c[4]))) + c[5] * it;
+                let cp = a[0] + t * (a[1] + t * (a[2] + t * (a[3] + t * a[4])));
+                let ej = alg[j] * (h - 1.0) * RU * t;
+                e += ej;
+                e_abs += ej.abs();
+                cv += alg[j] * (cp - 1.0) * RU;
+                nt += alg[j];
+            }
+        }
+        Props { e, r: RU * nt + yf * RU / self.m_f, cv, n: *alg, e_abs }
     }
 
     /// 比エントロピー [J/(kg·K)]（拘束した平衡の組成の 10 種と燃料の蒸気の，分圧での標準エントロピーの和．S-08 の手順 5 の 10）．
@@ -618,8 +654,17 @@ impl RealGas {
         let (mut lo_ok, mut hi_ok) = (false, false);
         let mut t = if t_guess > lo && t_guess < hi { t_guess } else { 1000.0 };
         let mut prev: Option<(f64, f64)> = None;
+        let (b, nco, nno, _) = self.elements(y);
+        let alg = Self::algebraic(&b, nco, nno);
+        // 高温（平衡を解く範囲）で，前の段の未定乗数があれば，温度と未定乗数を 1 つの Newton 法で同時に解く．
+        // 止まらなければ（温度が範囲の境を越える，丸めで振動する，など），下の挟み込みの形でやり直す
+        if t > self.t_lo && warm.valid {
+            if let Some(r) = self.temperature_joint(rho, e, y, t, &b, nco, nno, &alg, warm) {
+                return Ok(r);
+            }
+        }
         for _ in 0..100 {
-            let p = self.props(t, rho, y, warm)?;
+            let p = if t <= self.t_lo { self.props_low(t, y, &alg) } else { self.props(t, rho, y, warm)? };
             let fv = p.e - e;
             // 止める条件：残差が内部エネルギーの和の丸めの大きさ（32 u × 項の絶対値の和）以下か，挟んだ区間が温度の 4 u 以下
             if fv.abs() <= 32.0 * f64::EPSILON * p.e_abs {
@@ -666,6 +711,149 @@ impl RealGas {
         Err(ThermoFail::OutOfRange)
     }
 
+    /// E-H01 と E-R02 を同時に解く：未知数は温度 $T$ と，有効な元素の未定乗数 $\lambda_i$．式は，元素の釣り合い $\sum_j a_{ij} n_j = b_i$ と，
+    /// 内部エネルギー $e(T, n) = e$．$n_j = \exp(\ln c - g_j + \sum_i a_{ij}\lambda_i)$ なので，$\partial \ln n_j/\partial T = (\bar h_j/(\bar R T) - 1)/T$．
+    /// 混ぜる範囲（$T_{lo} \lt T \lt T_{hi}$）は，代数の解との混ぜ方の重み $w(T)$ とその微分を入れる．
+    /// 止める条件は，別々に解く形と同じ（元素の釣り合いの残差が 64 u × 項の和，内部エネルギーの残差が 32 u × 項の絶対値の和）．
+    /// 12 回で止まらないか，温度が平衡を解く範囲を出たら `None`（呼ぶ側が，挟み込みの形で解く）．`warm` は，解けたときだけ書き換える．
+    #[allow(clippy::too_many_arguments)]
+    fn temperature_joint(&self, rho: f64, e: f64, y: &[f64; NY], t_guess: f64, b: &[f64; 4], nco: f64, nno: f64, alg: &[f64; NS], warm: &mut Warm) -> Option<(f64, Props)> {
+        let mut fixed = [-1.0; NS];
+        fixed[CO] = nco;
+        fixed[NO] = nno;
+        let mut bb = *b;
+        for j in 0..NS {
+            if fixed[j] >= 0.0 {
+                for (i, x) in bb.iter_mut().enumerate() {
+                    *x -= ATOMS[j][i] * fixed[j];
+                }
+            }
+        }
+        let scale = b.iter().cloned().fold(0.0, f64::max);
+        let act: [bool; 4] = std::array::from_fn(|i| bb[i] > 1e-14 * scale);
+        let var: [bool; NS] = std::array::from_fn(|j| fixed[j] < 0.0 && (0..4).all(|i| ATOMS[j][i] == 0.0 || act[i]));
+        let mut k_ = [0usize; 4];
+        let mut na = 0;
+        for (i, &a) in act.iter().enumerate() {
+            if a {
+                k_[na] = i;
+                na += 1;
+            }
+        }
+        let yf = y[1].max(0.0);
+        let (mut t, mut lam) = (t_guess, warm.lambda);
+        for it in 0..12 {
+            if !(t > self.t_lo && t < T_MAX) {
+                return None;
+            }
+            let at = AtT::new(t);
+            let lnc = (P_STD / (rho * RU * t)).ln();
+            let (w, dw) = if t >= self.t_hi {
+                (1.0, 0.0)
+            } else {
+                let d = self.t_hi - self.t_lo;
+                let tau = (t - self.t_lo) / d;
+                (tau * tau * (3.0 - 2.0 * tau), 6.0 * tau * (1.0 - tau) / d)
+            };
+            // 元素の釣り合い（残差 f，λ の微分 jac，T の微分 ft）と，内部エネルギー（値 en，λ の微分 gl，T の微分 gt）
+            let (mut f, mut jac, mut ft, mut gl) = ([0.0; 4], [[0.0; 4]; 4], [0.0; 4], [0.0; 4]);
+            let (mut en, mut cv) = if yf > 0.0 {
+                (yf * (h_rt(&self.fuel, t) - 1.0) * RU * t / self.m_f, yf * (cp_r(&self.fuel, t) - 1.0) * RU / self.m_f)
+            } else {
+                (0.0, 0.0)
+            };
+            let (mut e_abs, mut nt, mut gt) = (en.abs(), 0.0, 0.0);
+            let mut n = [0.0; NS];
+            for j in 0..NS {
+                let u = (at.h[j] - 1.0) * RU * t;
+                let nj = if var[j] {
+                    let mut ex = lnc - at.g[j];
+                    for i in 0..4 {
+                        ex += ATOMS[j][i] * lam[i];
+                    }
+                    let ne = ex.min(700.0).exp();
+                    let dn_dt = ne * (at.h[j] - 1.0) / t;
+                    for i in 0..4 {
+                        if ATOMS[j][i] == 0.0 {
+                            continue;
+                        }
+                        f[i] += ATOMS[j][i] * ne;
+                        ft[i] += ATOMS[j][i] * dn_dt;
+                        gl[i] += u * w * ATOMS[j][i] * ne;
+                        for k in 0..4 {
+                            jac[i][k] += ATOMS[j][i] * ATOMS[j][k] * ne;
+                        }
+                    }
+                    gt += u * (dw * (ne - alg[j]) + w * dn_dt);
+                    (1.0 - w) * alg[j] + w * ne
+                } else if fixed[j] >= 0.0 {
+                    // CO と NO：代数の解も平衡も同じ値（与えた量）
+                    (1.0 - w) * alg[j] + w * fixed[j]
+                } else {
+                    // 元素が無くて動かせない種：平衡の側は 0
+                    gt -= u * dw * alg[j];
+                    (1.0 - w) * alg[j]
+                };
+                n[j] = nj;
+                if nj != 0.0 {
+                    let ej = nj * u;
+                    en += ej;
+                    e_abs += ej.abs();
+                    cv += nj * (at.cp[j] - 1.0) * RU;
+                    nt += nj;
+                }
+            }
+            gt += cv;
+            let g = en - e;
+            let mut ok = g.abs() <= 32.0 * f64::EPSILON * e_abs;
+            for i in 0..4 {
+                let sum = f[i] + bb[i];
+                f[i] -= bb[i];
+                if act[i] && f[i].abs() > 64.0 * f64::EPSILON * sum {
+                    ok = false;
+                }
+            }
+            if !(g.is_finite() && gt.is_finite()) {
+                return None;
+            }
+            if ok {
+                let mut c = self.count.get();
+                c.newton += it as u64 + 1;
+                if t >= self.t_hi { c.high += 1 } else { c.mid += 1 }
+                self.count.set(c);
+                warm.lambda = lam;
+                warm.valid = true;
+                return Some((t, Props { e: en, r: RU * nt + yf * RU / self.m_f, cv, n, e_abs }));
+            }
+            // (na + 1) 元の連立 1 次方程式：[jac ft; gl gt] [dλ; dT] = −[f; g]
+            let mut m = [[0.0; 6]; 5];
+            for r in 0..na {
+                for c in 0..na {
+                    m[r][c] = jac[k_[r]][k_[c]];
+                }
+                m[r][na] = ft[k_[r]];
+                m[r][na + 1] = -f[k_[r]];
+            }
+            for c in 0..na {
+                m[na][c] = gl[k_[c]];
+            }
+            m[na][na] = gt;
+            m[na][na + 1] = -g;
+            let d = solve5(&mut m, na + 1)?;
+            // 一歩の大きさの制限：未定乗数は 2，温度は 200 K まで
+            let dmax = d.iter().take(na).fold(0.0_f64, |a, x| a.max(x.abs()));
+            let mut ws = if dmax > 2.0 { 2.0 / dmax } else { 1.0 };
+            if (ws * d[na]).abs() > 200.0 {
+                ws = 200.0 / d[na].abs();
+            }
+            for r in 0..na {
+                lam[k_[r]] += ws * d[r];
+            }
+            t += ws * d[na];
+        }
+        None
+    }
+
     /// 圧力と密度からの温度（面の状態）．低温の代数の解では $R$ が一定なので反復しない．
     /// 高温は $G(T) = T - p/(\rho R(T))$ の根を割線法で求める（初めの一歩は不動点の反復）．
     pub fn temperature_p(&self, rho: f64, p: f64, y: &[f64; NY], t_guess: f64, warm: &mut Warm) -> Result<(f64, Props), ThermoFail> {
@@ -678,8 +866,7 @@ impl RealGas {
             return Err(ThermoFail::OutOfRange);
         }
         if t0 <= self.t_lo {
-            let pr = self.props(t0, rho, y, warm)?;
-            return Ok((t0, pr));
+            return Ok((t0, self.props_low(t0, y, &alg)));
         }
         let mut t = if t_guess > T_MIN && t_guess < T_MAX { t_guess } else { t0 };
         let mut prev: Option<(f64, f64)> = None;
@@ -701,6 +888,32 @@ impl RealGas {
         }
         Err(ThermoFail::OutOfRange)
     }
+}
+
+/// ガウスの消去法（部分ピボット．5 元まで）．`m` は拡大係数行列（`n` 行）．
+fn solve5(m: &mut [[f64; 6]; 5], n: usize) -> Option<[f64; 5]> {
+    for c in 0..n {
+        let p = (c..n).max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))?;
+        if m[p][c].abs() < 1e-300 || !m[p][c].is_finite() {
+            return None;
+        }
+        m.swap(c, p);
+        for r in c + 1..n {
+            let f = m[r][c] / m[c][c];
+            for k in c..=n {
+                m[r][k] -= f * m[c][k];
+            }
+        }
+    }
+    let mut x = [0.0; 5];
+    for r in (0..n).rev() {
+        let mut s = m[r][n];
+        for k in r + 1..n {
+            s -= m[r][k] * x[k];
+        }
+        x[r] = s / m[r][r];
+    }
+    Some(x)
 }
 
 /// ガウスの消去法（部分ピボット）．`m` は拡大係数行列（`n` 行）．

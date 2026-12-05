@@ -550,6 +550,8 @@ pub struct SimpleInput {
     pub phi: f64,
     pub af_st: f64,
     pub gas: crate::Gas,
+    /// サージタンクの温度 [K]（インタークーラがあれば，その壁温．`None` ならコンプレッサの出口の温度．S-22 の手順 4 の 1）
+    pub t_st: Option<f64>,
 }
 
 /// 簡易計算の解（K-10）．`solved` が偽なら既定の出発点（120 000 rpm，$A_{max}/2$）．`reachable` が偽なら目標に届かない（$A_{wg} = 0$）．
@@ -571,10 +573,10 @@ pub struct SimpleResult {
 pub const START_RPM: f64 = 120_000.0;
 
 impl SimpleInput {
-    /// 機関が吸う空気の平均の流量（サージタンクの温度はコンプレッサの出口 $T_{01} + \sigma_c U_c^2/c_p$．インタークーラは R-28）．
+    /// 機関が吸う空気の平均の流量（サージタンクの温度は，インタークーラがあればその壁温，無ければコンプレッサの出口 $T_{01} + \sigma_c U_c^2/c_p$．S-22 の手順 4 の 1）．
     pub fn mdot_air(&self, p_boost: f64, omega: f64) -> f64 {
         let u = tip_speed(self.comp.d_c, omega);
-        let t2 = self.t01 + self.comp.sigma * u * u / self.gas.cp();
+        let t2 = self.t_st.unwrap_or(self.t01 + self.comp.sigma * u * u / self.gas.cp());
         self.eta_v * p_boost / (self.gas.r * t2) * self.v_d * self.rpm / 60.0 / 2.0
     }
     /// コンプレッサの定常の圧力比（E-C03，E-C06，E-C10，E-C11）．

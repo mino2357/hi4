@@ -91,7 +91,7 @@ fn k13_e_s01_shaft_start_and_stop() {
         s.step(CYCLE / OMEGA_E).unwrap();
     }
     let (w, ke, clamps) = s.shaft_state(0);
-    println!("K-13 起動：1 ステップ後 {w1:.3} rad/s，10 サイクル後 {:.1} krpm（運動エネルギー {ke:.2} J），負を 0 にした回数 {clamps}", w * 30.0 / PI / 1e3);
+    println!("K-13 起動：1 ステップ後 {w1:.3e} rad/s，10 サイクル後 {:.1} krpm（運動エネルギー {ke:.2} J），負を 0 にした回数 {clamps}", w * 30.0 / PI / 1e3);
     assert!(w1 > 0.0 && w > w1 && w.is_finite() && clamps == 0, "K-13：ω = 0 から回り始めない");
 }
 
@@ -133,16 +133,17 @@ impl Mock {
 
 fn simple_input(p_target: f64, rpm_e: f64) -> SimpleInput {
     let v_d = 4.0 * PI / 4.0 * 0.086f64.powi(2) * 0.086;
-    SimpleInput { comp: CompressorConfig::default(), turb: TurbineConfig::default(), eta_m: Shaft::ETA_M, a_wg_max: BoostControl::A_MAX, p01: P_ATM, t01: 300.0, p4: P_ATM, t03: 1100.0, p_target, eta_v: 0.95, v_d, rpm: rpm_e, phi: 1.0, af_st: 14.7, gas: hi4_core::Gas::air() }
+    SimpleInput { comp: CompressorConfig::default(), turb: TurbineConfig::default(), eta_m: Shaft::ETA_M, a_wg_max: BoostControl::A_MAX, p01: P_ATM, t01: 300.0, p4: P_ATM, t03: 1100.0, p_target, eta_v: 0.95, v_d, rpm: rpm_e, phi: 1.0, af_st: 14.7, gas: hi4_core::Gas::air(), t_st: None }
 }
 
 /// K-10（判定 A）：簡易計算の解が E-M01〜E-M03 とコンプレッサの map の式を丸めの大きさで満たす（目標に届く点と届かない点）．解けない入力では記録が付き，既定の出発点が返る．
 #[test]
 fn k10_e_m01_e_m02_e_m03_simple_match() {
-    for (target, reach) in [(130e3, true), (250e3, false)] {
-        let inp = simple_input(target, 3000.0);
+    // サージタンクの温度：コンプレッサの出口（インタークーラなし）と，インタークーラの壁温（S-22 の手順 4 の 1）
+    for (target, reach, t_st) in [(130e3, true, None), (250e3, false, None), (130e3, true, Some(320.0)), (250e3, false, Some(320.0))] {
+        let inp = SimpleInput { t_st, ..simple_input(target, 3000.0) };
         let r = inp.solve();
-        println!("K-10 目標 {:.0} kPa：{r:?}", target / 1e3);
+        println!("K-10 目標 {:.0} kPa，サージタンクの温度 {t_st:?}：{r:?}", target / 1e3);
         assert!(r.solved && r.reachable == reach, "K-10：解けないか，届く／届かないが違う");
         let pc = inp.p_c(r.omega, r.mdot_c);
         let (mt, pt) = inp.turbine(r.omega, r.p03);

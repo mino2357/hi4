@@ -84,6 +84,30 @@ fn main() {
             }
         }
     });
+    // 組成の計算の回数（管の気体の設定ごとの数え）
+    let mut c = [0u64; 6];
+    for i in 0..s.n_pipes() {
+        if let Some(g) = &s.pipe(i).config().real {
+            let k = g.take_counts();
+            for (x, y) in c.iter_mut().zip([k.low, k.mid, k.high, k.newton, k.eq, k.eq_newton]) {
+                *x += y;
+            }
+        }
+    }
+    let cs = steps * 3.0 * cells as f64;
+    println!("  組成の計算（1 セル 1 段あたり）：低温 {:.2}，間 {:.2}，高温 {:.2} 回，Newton {:.2} 回，拘束しない平衡 {:.3} 回（Newton {:.2} 回）", c[0] as f64 / cs, c[1] as f64 / cs, c[2] as f64 / cs, c[3] as f64 / cs, c[4] as f64 / cs, c[5] as f64 / cs);
+    // 合流部と管端の反復の回数（作ってからの和）
+    let js = s.junction_state(0).2;
+    println!("  合流部：解いた回数 {}，外側の反復 平均 {:.1}（最大 {}），内側の反復 平均 {:.1}（1 回の解あたり）", js.solves, js.outer as f64 / js.solves.max(1) as f64, js.max_outer, js.inner as f64 / js.solves.max(1) as f64);
+    let (mut es, mut ei) = (0u64, 0u64);
+    for i in 0..s.n_pipes() {
+        let e = s.pipe(i).end_stats();
+        es += e.solves;
+        ei += e.iters;
+    }
+    println!("  管端：解いた回数 {es}，反復 平均 {:.1}", ei as f64 / es.max(1) as f64);
+    // 結果の指紋（全部の量の和のビット．高速化の前後で比べる）
+    println!("  指紋：{}", s.totals().iter().map(|x| format!("{:016x}", x.to_bits())).collect::<Vec<_>>().join(" "));
     // 管ごとのセルの数と，刻みを決めている管（最後のステップの CFL の刻みが最小の管）
     let mut v: Vec<(usize, usize, f64)> = (0..s.n_pipes()).map(|i| (i, s.pipe(i).n(), s.pipe(i).last_dt())).collect();
     v.sort_by(|x, y| x.2.total_cmp(&y.2));
