@@ -298,6 +298,10 @@ struct Volume {
     warm_eq: Warm,
 }
 
+/// 試作：掃気の定数（`cylinder_states` を見よ）．f64 のビット．
+pub static SCAV_BETA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SCAV_SC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 管と容積の系．
 pub struct System {
     pipes: Vec<Pipe>,
@@ -1403,8 +1407,54 @@ impl System {
                     let th = theta - c.cfg.offset;
                     let a_end = self.pipes[i].end_flux_value(side == 0).1;
                     let psi = v.cd * v.area(v.lift(th, v.phase.value(en.rpm, en.load))) / a_end; // E-E01，E-L01，E-L02
-                    let e = EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u };
-                    self.pipes[i].set_end_vessel(side == 0, e, st.gamma, st.r, st.h);
+                    let mut e = EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u };
+                    let (mut gam, mut rr, mut hh) = (st.gamma, st.r, st.h);
+                    // 試作（掃気の 2 つの定数）：排気弁から出る気体の組成を，筒内の平均からずらす．
+                    //   β：既燃ガスを多めに出す（出る気体の既燃の割合 = min(1, (1 + β) x_b)．β = 0 は完全混合）
+                    //   σ：吸気弁から入っている流れのうち，筒内で混ざらずに排気弁へ抜ける割合（出る気体のうち σ ṁ_in/ṁ_ex を吸気の組成にする）
+                    let (beta, sc) = (f64::from_bits(SCAV_BETA.load(std::sync::atomic::Ordering::Relaxed)), f64::from_bits(SCAV_SC.load(std::sync::atomic::Ordering::Relaxed)));
+                    if !intake && !st.two && psi > 0.0 && (beta > 0.0 || sc > 0.0) {
+                        if let Some(rg) = self.real.as_ref() {
+                            let mut y = st.y_u;
+                            let (xu, xb) = (y[0] + y[1], y[2] + y[3]);
+                            if beta > 0.0 && xb > 0.0 && xu > 0.0 {
+                                let xbe = ((1.0 + beta) * xb).min(1.0);
+                                let (fu, fb) = ((1.0 - xbe) / xu, xbe / xb);
+                                y = [y[0] * fu, y[1] * fu, y[2] * fb, y[3] * fb, y[4] * fb, y[5] * fb];
+                            }
+                            if sc > 0.0 {
+                                // この気筒の吸気弁の管端の流れ（前の段の値）と，その端のセルの組成
+                                let mut m_in = 0.0;
+                                let mut y_in = None;
+                                for (j, lj) in self.links.iter().enumerate() {
+                                    for (sj, lk) in lj.iter().enumerate() {
+                                        if matches!(*lk, Link::Cylinder { index: k, intake: true } if k == index) {
+                                            let (f, a) = self.pipes[j].end_flux_value(sj == 0);
+                                            m_in = if sj == 0 { -a * f.m } else { a * f.m };
+                                            let pj = &self.pipes[j];
+                                            y_in = Some(pj.prim(if sj == 0 { 0 } else { pj.n() - 1 }).y);
+                                        }
+                                    }
+                                }
+                                let (f, a) = self.pipes[i].end_flux_value(side == 0);
+                                let m_ex = if side == 0 { a * f.m } else { -a * f.m };
+                                if let (Some(yi), true) = (y_in, m_in > 0.0 && m_ex > 0.0) {
+                                    let w = (sc * m_in / m_ex).min(1.0);
+                                    for k in 0..NY {
+                                        y[k] = (1.0 - w) * y[k] + w * yi[k];
+                                    }
+                                }
+                            }
+                            let mut warm = Warm::default();
+                            if let Ok(pr) = rg.props(st.t_u, st.p / (st.r * st.t_u), &y, &mut warm) {
+                                e.y0 = y;
+                                gam = (pr.cv + pr.r) / pr.cv;
+                                rr = pr.r;
+                                hh = pr.e + pr.r * st.t_u;
+                            }
+                        }
+                    }
+                    self.pipes[i].set_end_vessel(side == 0, e, gam, rr, hh);
                 }
             }
         }

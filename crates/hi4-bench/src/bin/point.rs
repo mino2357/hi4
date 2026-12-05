@@ -13,6 +13,17 @@ fn main() {
     let kv: BTreeMap<String, String> = std::env::args().skip(1).filter_map(|a| a.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
     let f = |k: &str| kv.get(k).and_then(|v| v.parse::<f64>().ok());
     let turbo = kv.get("kind").is_none_or(|s| s == "turbo");
+    // 試作：scav_beta=（既燃ガスを多めに出す）  scav_sc=（吸気が排気へ抜ける割合）
+    if let Some(x) = f("scav_beta") {
+        hi4_core::system::SCAV_BETA.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Some(x) = f("scav_sc") {
+        hi4_core::system::SCAV_SC.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+    // 試作：wallsplit=0|1|2（未燃部が触れる壁の面積の割合：質量，体積，体積の 2/3 乗）
+    if let Some(m) = f("wallsplit") {
+        hi4_core::cylinder::WALL_SPLIT.store(m as u8, std::sync::atomic::Ordering::Relaxed);
+    }
     let rpm = f("rpm").unwrap_or(3000.0);
     let cycles = f("cycles").map(|x| x as usize).unwrap_or(if turbo { 60 } else { 40 });
     let every = f("every").map(|x| x as usize).unwrap_or(0);
@@ -83,6 +94,10 @@ fn main() {
         }
         if let Some(x) = f("psi_wg") {
             t.psi_wg = x;
+        }
+        // 試作：boost_up=1 で，過給圧をスロットルの前で測る
+        if f("boost_up") == Some(1.0) {
+            t.boost_upstream = true;
         }
         if let Some(x) = f("kp") {
             t.k_p = x;

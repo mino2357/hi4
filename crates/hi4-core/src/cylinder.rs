@@ -272,6 +272,9 @@ pub fn burn_rate(c: &Combustion, m_u: f64, th: f64, th_s: f64, th_e: f64, dtb: f
     m_u * c.a_w * (c.m_w + 1.0) / dtb * ((th - th_s) / dtb).powf(c.m_w) * omega.max(0.0) // E-X06
 }
 
+/// 試作：壁の面積の分け方（`wall_heat` を見よ）．
+pub static WALL_SPLIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// E-Y01〜E-Y04：Woschni の熱伝達率で求めた壁への熱（全体，未燃部，既燃部）[W]．
 /// `motored` は $p_r (V_r/V)^{1.33}$，`closed` は弁がどちらも閉じているか．
 #[allow(clippy::too_many_arguments)]
@@ -286,8 +289,18 @@ pub fn wall_heat(w: &CylinderWall, g: &Geometry, v: f64, p: f64, omega: f64, m_u
     let h = w.c_h * 3.26 * g.bore.powf(-0.2) * (p / 1000.0).powf(0.8) * tbar.powf(-0.55) * wv.powf(0.8); // E-Y01
     let area = 0.5 * std::f64::consts::PI * g.bore * g.bore + 4.0 * v / g.bore;
     let q = h * area * (tbar - w.t_w); // E-Y02
-    let qu = h * area * (m_u / m) * (t_u - w.t_w); // E-Y03
-    (q, qu, q - qu) // E-Y04
+    // 試作：未燃部が触れる壁の面積の割合（0 質量の割合＝今の式，1 体積の割合，2 体積の割合の 2/3 乗）．1，2 では全体の熱も変わる
+    let mode = WALL_SPLIT.load(std::sync::atomic::Ordering::Relaxed);
+    if mode == 0 || m_b <= 0.0 {
+        let qu = h * area * (m_u / m) * (t_u - w.t_w); // E-Y03
+        return (q, qu, q - qu); // E-Y04
+    }
+    // 体積の割合：圧力が共通なので V_z ∝ m_z R_z T_z．気体定数の違いは小さいので，m_z T_z の比で見積もる
+    let xv = m_u * t_u / (m_u * t_u + m_b * t_b);
+    let fu = if mode == 1 { xv } else { xv.powf(2.0 / 3.0) };
+    let qu = h * area * fu * (t_u - w.t_w);
+    let qb = h * area * (1.0 - fu) * (t_b - w.t_w);
+    (qu + qb, qu, qb)
 }
 
 /// 燃焼の状態（サイクルごと）．
