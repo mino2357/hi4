@@ -3,7 +3,7 @@
 mod common;
 use common::*;
 use hi4_core::thermo::RealGas;
-use hi4_core::turbo::{energy_flows, head_coeff, head_slope, valve_flow, Side};
+use hi4_core::turbo::{efficiency, energy_flows, head_coeff, head_slope, valve_flow, work_coeff, Side};
 use hi4_core::{Compressor, CompressorConfig, Gas, System, SystemParts, VolumeConfig, VolumeInit, VolumeValve, Y_AIR};
 use std::f64::consts::PI;
 
@@ -436,6 +436,76 @@ fn k05_e_c07_e_c08_reverse_switch_continuous() {
     }
     println!("ṁ_c が 0 をまたいだステップ {n_cross} 回：出口の温度の変化の最大 {dt_cross:.4} K（ほかのステップの最大 {dt_other:.4} K）");
     assert!(n_cross >= 2 && dt_cross <= dt_other, "ṁ_c が 0 をまたぐステップで出口の温度が跳ねた");
+}
+
+/// 標準の設定（S-31）のコンプレッサの定数．
+fn standard_comp() -> CompressorConfig {
+    hi4_core::Inline4::standard_turbo().turbo.unwrap().comp
+}
+
+/// K-148（判定 A）：仕事の係数（E-C12）と効率（E-C04）．
+/// (1) k_λ = 0 で，仕事の係数が流量によらず σ_c（逆流，流量係数が無限大でも）．
+/// (2) k_λ > 0 で，流量係数の 1 次式で下がり，σ_c/k_λ から先は 0，逆流の側は σ_c．
+/// (3) 標準の設定の定数は k_λ > 0 で，揚程係数が正の全部の流量係数で 0 ≤ η_c < 1（効率は流量係数だけの関数）．
+/// (4) どこかで η_c ≥ 1 になる定数は，設定の誤り（逆流の側で超える，順流の側で仕事の係数が先に落ちる）．
+#[test]
+fn k148_e_c04_e_c12_work_coefficient() {
+    let c0 = CompressorConfig::default();
+    for phi in [f64::NEG_INFINITY, -1.0, -0.03, 0.0, 0.03, 0.06, 0.2, 5.0, f64::INFINITY] {
+        assert_eq!(work_coeff(phi, &c0).to_bits(), c0.sigma.to_bits(), "K-148：k_λ = 0 で仕事の係数が σ_c でない（Φ {phi}）");
+    }
+    let c = CompressorConfig { k_lambda: 2.0, ..c0 };
+    for phi in [0.0, 0.01, 0.1, 0.3, c.sigma / c.k_lambda] {
+        judge_a(&format!("K-148 λ_c（Φ {phi}）"), work_coeff(phi, &c) - (c.sigma - c.k_lambda * phi), 4.0, 1.0);
+    }
+    for phi in [c.sigma / c.k_lambda * 1.001, 1.0, 1e6, f64::INFINITY] {
+        assert_eq!(work_coeff(phi, &c), 0.0, "K-148：σ_c/k_λ から先で 0 でない（Φ {phi}）");
+    }
+    for phi in [-1e-9, -0.05, -3.0, f64::NEG_INFINITY] {
+        assert_eq!(work_coeff(phi, &c).to_bits(), c.sigma.to_bits(), "K-148：逆流の側で σ_c でない（Φ {phi}）");
+    }
+    // 標準の設定の定数：全部の流量係数で 0 ≤ η_c < 1
+    let cs = standard_comp();
+    assert!(cs.k_lambda > 0.0 && cs.valid(), "K-148：標準の設定の定数が，流量とともに下がる仕事の係数になっていない（{cs:?}）");
+    let (mut eta_max, mut phi_at) = (0.0f64, 0.0);
+    for k in -20_000..=40_000 {
+        let phi = k as f64 * 1e-5;
+        let eta = efficiency(phi, &cs);
+        assert!((0.0..1.0).contains(&eta), "K-148：標準の設定の定数で η_c = {eta}（Φ {phi}）");
+        if eta > eta_max {
+            (eta_max, phi_at) = (eta, phi);
+        }
+    }
+    println!("K-148 標準の設定の定数：効率の最大 {eta_max:.4}（Φ_c {phi_at:.4}）．Φ_c 0.066 で {:.4}，0.20 で {:.4}", efficiency(0.066, &cs), efficiency(0.20, &cs));
+    // 設定の誤り：逆流の側（Ψ_0 + 2H ≥ 2σ_c），順流の側（仕事の係数が揚程より先に落ちる）
+    let ok = |cfg: CompressorConfig| System::build(SystemParts { volumes: vec![vol("a", 1e-3, P_ATM, T_ATM), vol("b", 1e-3, P_ATM, T_ATM)], compressors: vec![Compressor { inlet: 0, outlet: 1, cfg, omega: 1000.0, mdot0: 0.0 }], ..Default::default() }).is_ok();
+    assert!(ok(c0) && ok(cs));
+    for (name, bad) in [("逆流の側", CompressorConfig { sigma: 0.5, ..c0 }), ("順流の側", CompressorConfig { k_lambda: 12.0, ..c0 }), ("順流の側（標準の定数で傾きだけ大きい）", CompressorConfig { k_lambda: 4.5, ..cs }), ("傾きが負", CompressorConfig { k_lambda: -1.0, ..c0 }), ("傾きが NaN", CompressorConfig { k_lambda: f64::NAN, ..c0 })] {
+        assert!(!bad.valid() && !ok(bad), "K-148：効率が 1 以上になる定数を通した（{name}：{bad:?}）");
+    }
+}
+
+/// K-05（S-20 のテストの 10）：深いサージの運転を，標準の設定（S-31）のコンプレッサの定数で行う．流量が負になっても，状態が有限で正のまま進む．
+#[test]
+fn k05_e_c12_deep_surge_standard_constants() {
+    for real in [false, true] {
+        let c = Compressor { inlet: 0, outlet: 1, cfg: standard_comp(), omega: rpm(200e3), mdot0: 0.0 };
+        let mut s = build(vec![vol("入口", BIG, P_ATM, T_ATM), vol("出口", 3e-3, P_ATM, T_ATM), vol("大気", BIG, P_ATM, T_ATM)], vec![c], vec![VolumeValve { a: 1, b: 2, area: 2e-5 }], real);
+        let (mut lo, mut hi, mut pmax, mut eta_hi) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64, 0.0f64);
+        while s.time() < 0.2 {
+            s.step(2e-5).unwrap();
+            let c = s.compressor_state(0);
+            let v = s.volume_state(1);
+            assert!(c.mdot.is_finite() && c.power >= 0.0 && v.p > 0.0 && v.t > 0.0 && v.p.is_finite() && v.t.is_finite(), "K-05（標準の定数）：状態が有限で正でない");
+            assert!((0.0..1.0).contains(&c.eta), "K-05（標準の定数）：η_c = {}（ṁ_c {}）", c.eta, c.mdot);
+            lo = lo.min(c.mdot);
+            hi = hi.max(c.mdot);
+            pmax = pmax.max(v.p);
+            eta_hi = eta_hi.max(c.eta);
+        }
+        println!("K-05 標準の定数（6 成分 {real}）：流量 {lo:.4}〜{hi:.4} kg/s，逆流の時間 {:.4} s，出口の圧力の最大 {:.1} kPa，効率の最大 {eta_hi:.3}", s.compressor_reverse_time(0), pmax / 1e3);
+        assert!(lo < 0.0 && s.compressor_reverse_time(0) > 0.0, "K-05（標準の定数）：逆流が起きていない");
+    }
 }
 
 /// 測ること（S-20 の 1〜3．予測として記録．判定しない）．

@@ -19,8 +19,9 @@ fn main() {
             let psi = head_coeff(flow_coeff(mdot, rho01, c.d_c, u), &c);
             let pr = pressure_ratio(psi * 0.5 * u * u, t01, &gas, None).unwrap_or(f64::NAN);
             // 効率（E-C04）と出口の温度（E-C07：翼車の仕事 σ U²）
-            let eta = psi / (2.0 * c.sigma);
-            println!("{n:.0},{mdot:.4},{phi:.2},{pr:.3},{eta:.3},{:.1}", t01 + c.sigma * u * u / cp);
+            let lam = hi4_core::turbo::work_coeff(phi, &c);
+            let eta = hi4_core::turbo::efficiency(phi, &c);
+            println!("{n:.0},{mdot:.4},{phi:.2},{pr:.3},{eta:.3},{:.1}", t01 + lam * u * u / cp);
         }
     }
 }

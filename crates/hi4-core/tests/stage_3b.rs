@@ -110,21 +110,33 @@ fn k71_e_r01_flame_temperature() {
 }
 
 /// K-75：2 つのゾーンへ配った熱の和が全体に一致し（判定 A），気体の温度が壁温に等しいとき熱は 0．未燃部が少なくなっても未燃部の 1 kg あたりの熱は有限．
+/// 2 つのゾーンの温度が等しいとき，全体の熱が 1 ゾーンの式に一致し，未燃部の分の割合が体積の割合 V_u/V に等しい（E-Y03，E-Y04：面積を体積の割合で分ける）．
 #[test]
 fn k75_e_y03_e_y04_wall_heat_split() {
     let w = CylinderWall::default();
     let g = geom();
     let v = g.volume(0.3);
+    let refs = (1e5, g.volume(PI), 330.0);
     for mu in [1e-4, 1e-6, 1e-9] {
-        let (q, qu, qb) = wall_heat(&w, &g, v, 3e6, 314.0, mu, 800.0, 4e-4, 2400.0, (1e5, g.volume(PI), 330.0), true);
+        // 圧力が共通なので，体積の割合は m T の割合の程度（未燃部 800 K，既燃部 2400 K）
+        let vu = v * mu * 800.0 / (mu * 800.0 + 4e-4 * 2400.0);
+        let (q, qu, qb) = wall_heat(&w, &g, v, 3e6, 314.0, mu, 800.0, 4e-4, 2400.0, vu, refs, true);
         judge_a("K-75 和", qu + qb - q, 10.0, q.abs());
         assert!((qu / mu).is_finite() && (qu / mu).abs() < 1e9, "K-75：未燃部の 1 kg あたりの熱が有限でない（m_u {mu}）");
     }
-    let (q, qu, qb) = wall_heat(&w, &g, v, 3e6, 314.0, 1e-4, 450.0, 4e-4, 450.0, (1e5, g.volume(PI), 330.0), true);
+    let (q, qu, qb) = wall_heat(&w, &g, v, 3e6, 314.0, 1e-4, 450.0, 4e-4, 450.0, 0.3 * v, refs, true);
     // 平均の温度の計算の丸めの分（温度の 1e-16 の大きさ）だけ残る
-    let (q1, _, _) = wall_heat(&w, &g, v, 3e6, 314.0, 1e-4, 451.0, 4e-4, 451.0, (1e5, g.volume(PI), 330.0), true);
+    let (q1, _, _) = wall_heat(&w, &g, v, 3e6, 314.0, 1e-4, 451.0, 4e-4, 451.0, 0.3 * v, refs, true);
     for (name, x) in [("全体", q), ("未燃部", qu), ("既燃部", qb)] {
         judge_a(&format!("K-75 壁温と等しいときの熱（{name}）"), x, 20.0, q1.abs() * 450.0);
+    }
+    // 2 つのゾーンの温度が等しい：全体は 1 ゾーンの値，未燃部の分の割合は体積の割合（質量の割合 0.2 とは違う値で確かめる）
+    for f in [0.05, 0.3, 0.9] {
+        let (q, qu, qb) = wall_heat(&w, &g, v, 3e6, 314.0, 1e-4, 900.0, 4e-4, 900.0, f * v, refs, true);
+        let (q0, _, _) = wall_heat(&w, &g, v, 3e6, 314.0, 5e-4, 900.0, 0.0, 900.0, v, refs, true);
+        println!("K-75 温度が等しい（V_u/V {f}）：全体 {q:.6e} W（1 ゾーン {q0:.6e}），未燃部の割合 {:.6}，既燃部の割合 {:.6}", qu / q, qb / q);
+        judge_a(&format!("K-75 温度が等しいときの全体（V_u/V {f}）"), q - q0, 20.0, q0.abs());
+        judge_a(&format!("K-75 未燃部の分の割合（V_u/V {f}）"), qu / q - f, 20.0, 1.0);
     }
 }
 

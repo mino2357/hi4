@@ -88,6 +88,8 @@ pub struct Combustion {
     /// 燃料のオクタン価（既定 95），自着火の遅れの倍率 $C_{ig}$（既定 1）（S-12 の手順 7）
     pub octane: f64,
     pub c_ig: f64,
+    /// ノックの指標を数える区切りの，燃えた割合 $x_K$（E-Q02．$0 < x_K \le 1$．既定 1＝燃焼の終わりまで．S-12 の手順 1 の 2）
+    pub x_k: f64,
     /// 点火時期の制御（S-12 の手順 4〜6）．`None` なら `ignition` に固定
     pub control: Option<IgnitionControl>,
     /// 燃焼を与えた形に固定する（S-30．既定は `None`：燃焼の式で決める）
@@ -227,7 +229,7 @@ pub fn ignition_delay(c: &Combustion, p: f64, t_u: f64) -> f64 {
 
 impl Default for Combustion {
     fn default() -> Self {
-        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3, s_l_fixed: None, octane: 95.0, c_ig: 1.0, control: None, forced: None }
+        Combustion { ignition: -20f64.to_radians(), a_w: 5.0, m_w: 2.0, c_b: 13.0, c_d: 3.5, b_m: 0.263, b_2: -0.847, phi_m: 1.13, t_ref: 298.0, p_ref: 101_325.0, seed: 1e-3, s_l_fixed: None, octane: 95.0, c_ig: 1.0, x_k: 1.0, control: None, forced: None }
     }
 }
 
@@ -273,9 +275,9 @@ pub fn burn_rate(c: &Combustion, m_u: f64, th: f64, th_s: f64, th_e: f64, dtb: f
 }
 
 /// E-Y01〜E-Y04：Woschni の熱伝達率で求めた壁への熱（全体，未燃部，既燃部）[W]．
-/// `motored` は $p_r (V_r/V)^{1.33}$，`closed` は弁がどちらも閉じているか．
+/// `v_u` は未燃部の体積（1 ゾーンなら `v`）．`motored` は $p_r (V_r/V)^{1.33}$，`closed` は弁がどちらも閉じているか．
 #[allow(clippy::too_many_arguments)]
-pub fn wall_heat(w: &CylinderWall, g: &Geometry, v: f64, p: f64, omega: f64, m_u: f64, t_u: f64, m_b: f64, t_b: f64, refs: (f64, f64, f64), closed: bool) -> (f64, f64, f64) {
+pub fn wall_heat(w: &CylinderWall, g: &Geometry, v: f64, p: f64, omega: f64, m_u: f64, t_u: f64, m_b: f64, t_b: f64, v_u: f64, refs: (f64, f64, f64), closed: bool) -> (f64, f64, f64) {
     stub!();
     let (p_r, v_r, t_r) = refs;
     let (c1, c2) = if closed { (2.28, 3.24e-3) } else { (6.18, 0.0) };
@@ -285,9 +287,16 @@ pub fn wall_heat(w: &CylinderWall, g: &Geometry, v: f64, p: f64, omega: f64, m_u
     let tbar = (m_u * t_u + m_b * t_b) / m;
     let h = w.c_h * 3.26 * g.bore.powf(-0.2) * (p / 1000.0).powf(0.8) * tbar.powf(-0.55) * wv.powf(0.8); // E-Y01
     let area = 0.5 * std::f64::consts::PI * g.bore * g.bore + 4.0 * v / g.bore;
-    let q = h * area * (tbar - w.t_w); // E-Y02
-    let qu = h * area * (m_u / m) * (t_u - w.t_w); // E-Y03
-    (q, qu, q - qu) // E-Y04
+    if m_b <= 0.0 {
+        // 1 ゾーン：全部が未燃部の側（V_u = V）
+        let q = h * area * (t_u - w.t_w); // E-Y02（1 ゾーン）
+        return (q, q, 0.0);
+    }
+    // 2 ゾーン：それぞれの温度差と，体積の割合で分けた面積（V_u + V_b = V）
+    let fu = v_u / v;
+    let qu = h * area * fu * (t_u - w.t_w); // E-Y03
+    let qb = h * area * (1.0 - fu) * (t_b - w.t_w); // E-Y04
+    (qu + qb, qu, qb) // E-Y02
 }
 
 /// 燃焼の状態（サイクルごと）．
@@ -419,7 +428,7 @@ pub struct CycleRecord {
     pub backflow_in: f64,
     /// サイクルの終わり（吸気弁が閉じた時点）の筒内の温度 [K]
     pub t_ivc: f64,
-    /// ノック（S-12 の手順 3）：点火時期（上死点からの角度），燃焼の終わりの指標 I_K,e，ノックか，I_K が 1 に達した気筒のクランク角（無ければ NaN），
+    /// ノック（S-12 の手順 3）：点火時期（上死点からの角度），区切りの角度 θ_K での指標 I_K,e（E-Q02．x_K = 1 なら燃焼の終わり），ノックか，I_K が 1 に達した気筒のクランク角（無ければ NaN），
     /// 燃えた割合 50 % の角度（上死点から．届かなければ None），最も遅い点火時期でもノックした（限界で消えない）
     pub theta_ign: f64,
     pub ik_e: f64,
@@ -994,7 +1003,8 @@ impl Cylinder {
                 self.acc.misfire = false;
                 self.acc.late = false;
                 if theta_s < self.burn.theta_e {
-                    self.burn.ik_stop = self.burn.theta_e;
+                    // ノックの指標の区切りの角度 θ_K（E-Q02）：燃えた割合が x_K に達する角度．燃焼の終わりを超えない（x_K = 1 なら燃焼の終わり）
+                    self.burn.ik_stop = if cb.x_k < 1.0 { (theta_s + dtb * (-(1.0 - cb.x_k).ln() / cb.a_w).powf(1.0 / (cb.m_w + 1.0))).min(self.burn.theta_e) } else { self.burn.theta_e };
                     // 燃えた割合 50 % の角度（E-X04 の逆．燃焼の終わりまでに届かなければ無し）
                     let t50 = theta_s + dtb * (std::f64::consts::LN_2 / cb.a_w).powf(1.0 / (cb.m_w + 1.0));
                     self.acc.theta_50 = (t50 <= self.burn.theta_e).then_some(t50 - base);
@@ -1063,7 +1073,7 @@ impl Cylinder {
         self.acc.p_max = self.acc.p_max.max(st.p);
         if let Some(w) = self.cfg.wall {
             let (mu, mb) = if st.two { (self.q[MU], self.q[MB]) } else { (self.q[MU], 0.0) };
-            let (q, qu, _) = wall_heat(&w, &self.cfg.geom, st.v, st.p, omega, mu, st.t_u, mb, st.t_b, self.wref, closed);
+            let (q, qu, _) = wall_heat(&w, &self.cfg.geom, st.v, st.p, omega, mu, st.t_u, mb, st.t_b, if st.two { st.v_u } else { st.v }, self.wref, closed);
             self.k[UU] -= q;
             if st.two {
                 self.k[SU] -= qu / st.t_u; // E-Y03 による未燃部のエントロピー

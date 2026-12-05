@@ -12,8 +12,10 @@ pub struct CompressorConfig {
     pub psi_0: f64,
     pub h: f64,
     pub w: f64,
-    /// slip factor $\sigma_c$（既定 0.85）
+    /// slip factor $\sigma_c$（流量 0 のときの仕事の係数．既定 0.85）
     pub sigma: f64,
+    /// 仕事の係数が流量係数とともに下がる傾き $k_\lambda$（E-C12．既定 0＝流量によらない）
+    pub k_lambda: f64,
     /// 気体の柱の等価な長さ $L_c$ [m]（既定 0.3）と断面積 $A_c$ [m²]（既定 $1.0\times10^{-3}$）
     pub l_c: f64,
     pub a_c: f64,
@@ -24,7 +26,7 @@ pub struct CompressorConfig {
 
 impl Default for CompressorConfig {
     fn default() -> Self {
-        CompressorConfig { d_c: 0.052, psi_0: 1.04, h: 0.03, w: 0.03, sigma: 0.85, l_c: 0.3, a_c: 1.0e-3, t_ref: 298.15, p_ref: 101_325.0 }
+        CompressorConfig { d_c: 0.052, psi_0: 1.04, h: 0.03, w: 0.03, sigma: 0.85, k_lambda: 0.0, l_c: 0.3, a_c: 1.0e-3, t_ref: 298.15, p_ref: 101_325.0 }
     }
 }
 
@@ -32,7 +34,49 @@ impl CompressorConfig {
     /// 設定が正しいか（S-20 のテストの 8）．
     pub fn valid(&self) -> bool {
         let pos = |x: f64| x > 0.0 && x.is_finite();
-        pos(self.d_c) && pos(self.l_c) && pos(self.a_c) && pos(self.sigma) && pos(self.w) && pos(self.t_ref) && pos(self.p_ref) && self.h >= 0.0 && self.h.is_finite() && self.psi_0 >= 0.0 && self.psi_0.is_finite()
+        pos(self.d_c) && pos(self.l_c) && pos(self.a_c) && pos(self.sigma) && pos(self.w) && pos(self.t_ref) && pos(self.p_ref) && self.h >= 0.0 && self.h.is_finite() && self.psi_0 >= 0.0 && self.psi_0.is_finite() && self.k_lambda >= 0.0 && self.k_lambda.is_finite() && self.efficiency_below_one()
+    }
+
+    /// 揚程係数が正の全部の流量係数で $\Psi_c \lt 2\lambda_c$（$\eta_c \lt 1$）か（S-20 の手順 7 の 1．効率は流量係数だけの関数）．
+    fn efficiency_below_one(&self) -> bool {
+        // 逆流の側：λ_c = σ_c，Ψ_c ≤ Ψ_0 + 2H
+        if self.psi_0 + 2.0 * self.h >= 2.0 * self.sigma {
+            return false;
+        }
+        // 順流の側：Ψ_c が 0 になる流量係数までの細かい格子と，2λ_c − Ψ_c の停留点
+        let below = |phi: f64| {
+            let psi = head_coeff(phi, self);
+            psi <= 0.0 || psi < 2.0 * work_coeff(phi, self)
+        };
+        let mut top = 2.0 * self.w;
+        for _ in 0..200 {
+            if head_coeff(top, self) <= 0.0 {
+                break;
+            }
+            top *= 1.5;
+        }
+        let n = 8192;
+        let stationary = self.w * (1.0 + (1.0 + 4.0 * self.k_lambda * self.w / (3.0 * self.h)).sqrt());
+        (0..=n).all(|k| below(top * k as f64 / n as f64)) && (!stationary.is_finite() || below(stationary))
+    }
+}
+
+/// E-C12：仕事の係数 $\lambda_c$（翼車がする仕事 ÷ 周速の 2 乗）．
+pub fn work_coeff(phi: f64, c: &CompressorConfig) -> f64 {
+    stub!();
+    if c.k_lambda == 0.0 {
+        return c.sigma;
+    }
+    (c.sigma - c.k_lambda * phi.max(0.0)).max(0.0) // E-C12
+}
+
+/// E-C04：効率 $\eta_c = \Psi_c/(2\lambda_c)$（出力．$\lambda_c = 0$ のときは 0）．
+pub fn efficiency(phi: f64, c: &CompressorConfig) -> f64 {
+    let lam = work_coeff(phi, c);
+    if lam > 0.0 {
+        head_coeff(phi, c) / (2.0 * lam) // E-C04
+    } else {
+        0.0
     }
 }
 
@@ -76,7 +120,7 @@ pub struct CompressorState {
     pub phi: f64,
     pub psi: f64,
     pub pi: f64,
-    /// 効率 $\eta_c = \Psi_c/(2\sigma_c)$（E-C04．出力）
+    /// 効率 $\eta_c = \Psi_c/(2\lambda_c)$（E-C04．出力）
     pub eta: f64,
     /// 動力 $P_c$ [W]（E-C08）
     pub power: f64,
@@ -158,10 +202,10 @@ pub fn pressure_ratio(head: f64, t01: f64, gas: &crate::Gas, real: Option<(&Real
 }
 
 /// 容積へのエネルギーの流れ（E-C07，E-C08．S-20 の手順 6 の 2）：入口の容積へ入る数と出口の容積へ入る数 [W]．
-/// 風上の容積から $\lvert\dot m_c\rvert h_{up}$ が出て，風下の容積へ $\lvert\dot m_c\rvert (h_{up} + \sigma_c U_c^2)$ が入る．2 つの和は $P_c$．$\dot m_c \to 0$ で両方とも 0 へ連続．
-pub fn energy_flows(mdot: f64, h01: f64, h2: f64, sigma: f64, u: f64) -> (f64, f64) {
+/// 風上の容積から $\lvert\dot m_c\rvert h_{up}$ が出て，風下の容積へ $\lvert\dot m_c\rvert (h_{up} + \lambda_c U_c^2)$ が入る（`lam` は仕事の係数 $\lambda_c$．E-C12）．2 つの和は $P_c$．$\dot m_c \to 0$ で両方とも 0 へ連続．
+pub fn energy_flows(mdot: f64, h01: f64, h2: f64, lam: f64, u: f64) -> (f64, f64) {
     let am = mdot.abs();
-    let w = sigma * u * u;
+    let w = lam * u * u;
     if mdot >= 0.0 {
         (-am * h01, am * (h01 + w)) // E-C07
     } else {
@@ -416,10 +460,10 @@ pub fn turbine_energy(mdot: f64, h03: f64, h4: f64, power: f64) -> (f64, f64) {
 
 // ───────────────────────── 過給機の軸，過給圧の制御，簡易計算（段階 5c．仕様 S-22．E-S01，E-B01，E-B02，E-M01〜E-M03） ─────────────────────────
 
-/// コンプレッサのトルク $\tau_c = P_c/\omega_{tc} = \lvert\dot m_c\rvert\sigma_c (D_c/2)^2\omega_{tc}$（E-C08，E-C09 を $\omega_{tc}$ で割った形．S-22 の手順 1 の 1）．
-pub fn compressor_torque(c: &CompressorConfig, mdot: f64, omega: f64) -> f64 {
+/// コンプレッサのトルク $\tau_c = P_c/\omega_{tc} = \lvert\dot m_c\rvert\lambda_c (D_c/2)^2\omega_{tc}$（E-C08，E-C09 を $\omega_{tc}$ で割った形．S-22 の手順 1 の 1）．
+pub fn compressor_torque(c: &CompressorConfig, mdot: f64, lam: f64, omega: f64) -> f64 {
     let r = 0.5 * c.d_c;
-    mdot.abs() * c.sigma * r * r * omega // E-S01（τ_c）
+    mdot.abs() * lam * r * r * omega // E-S01（τ_c）
 }
 
 /// タービンのトルク $\tau_t = P_t/\omega_{tc} = \eta_{t,max}\max(2/\nu_{opt} - \nu/\nu_{opt}^2, 0)\,\tfrac14 D_t C_s\,\dot m_t$（E-T06 の $\eta_t/\nu$ を開き，
@@ -573,10 +617,25 @@ pub struct SimpleResult {
 pub const START_RPM: f64 = 120_000.0;
 
 impl SimpleInput {
-    /// 機関が吸う空気の平均の流量（サージタンクの温度は，インタークーラがあればその壁温，無ければコンプレッサの出口 $T_{01} + \sigma_c U_c^2/c_p$．S-22 の手順 4 の 1）．
+    /// 機関が吸う空気の平均の流量（サージタンクの温度は，インタークーラがあればその壁温，無ければコンプレッサの出口 $T_{01} + \lambda_c U_c^2/c_p$．S-22 の手順 4 の 1）．
     pub fn mdot_air(&self, p_boost: f64, omega: f64) -> f64 {
         let u = tip_speed(self.comp.d_c, omega);
-        let t2 = self.t_st.unwrap_or(self.t01 + self.comp.sigma * u * u / self.gas.cp());
+        // インタークーラが無いときの出口の温度は，その流量係数の仕事の係数で（E-C12．λ_c が流量によるので，流量の固定点を数回まわす）
+        let t2 = match self.t_st {
+            Some(t) => t,
+            None => {
+                let rho01 = self.p01 / (self.gas.r * self.t01);
+                let k = self.eta_v * p_boost / self.gas.r * self.v_d * self.rpm / 60.0 / 2.0;
+                let mut t2 = self.t01 + self.comp.sigma * u * u / self.gas.cp();
+                if self.comp.k_lambda != 0.0 {
+                    for _ in 0..8 {
+                        let lam = work_coeff(flow_coeff(k / t2, rho01, self.comp.d_c, u), &self.comp);
+                        t2 = self.t01 + lam * u * u / self.gas.cp();
+                    }
+                }
+                t2
+            }
+        };
         self.eta_v * p_boost / (self.gas.r * t2) * self.v_d * self.rpm / 60.0 / 2.0
     }
     /// コンプレッサの定常の圧力比（E-C03，E-C06，E-C10，E-C11）．
@@ -589,7 +648,8 @@ impl SimpleInput {
     /// コンプレッサの動力（E-C08）．
     pub fn p_c(&self, omega: f64, mdot: f64) -> f64 {
         let u = tip_speed(self.comp.d_c, omega);
-        mdot.abs() * self.comp.sigma * u * u
+        let lam = work_coeff(flow_coeff(mdot, self.p01 / (self.gas.r * self.t01), self.comp.d_c, u), &self.comp);
+        mdot.abs() * lam * u * u // E-C08
     }
     fn side(&self, p: f64) -> Side {
         Side { p, t: self.t03, r: self.gas.r, gamma: self.gas.gamma }

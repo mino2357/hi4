@@ -686,6 +686,9 @@ impl System {
         if cylinders.iter().any(|(c, _)| c.combustion.is_some()) && real.is_none() {
             return Err(SystemError::Config("燃焼には 6 成分の気体が要る"));
         }
+        if cylinders.iter().any(|(c, _)| c.combustion.is_some_and(|cb| !(cb.x_k > 0.0 && cb.x_k <= 1.0))) {
+            return Err(SystemError::Config("ノックの指標の区切り x_K は 0 より大きく 1 以下"));
+        }
         for (c, _) in &cylinders {
             if let Some(inj) = c.injection {
                 if real.is_none() {
@@ -2127,15 +2130,16 @@ impl System {
             }
             .map_err(|_| TurboFail::Compressor(i))?; // E-C03
             rt.k = (si.p * pi - so.p) * cfg.a_c / cfg.l_c; // E-C05
-            let power = m.abs() * cfg.sigma * u * u; // E-C08
+            let lam = crate::turbo::work_coeff(phi, &cfg); // E-C12
+            let power = m.abs() * lam * u * u; // E-C08
             let th = (si.t / cfg.t_ref).sqrt();
-            let torque = crate::turbo::compressor_torque(&cfg, m, rt.c.omega);
-            rt.st = crate::turbo::CompressorState { mdot: m, phi, psi, pi, eta: psi / (2.0 * cfg.sigma), power, mdot_corr: m * th / (si.p / cfg.p_ref), n_corr: rt.c.omega / th, u, torque }; // E-C01，E-C02，E-C04
+            let torque = crate::turbo::compressor_torque(&cfg, m, lam, rt.c.omega);
+            rt.st = crate::turbo::CompressorState { mdot: m, phi, psi, pi, eta: if lam > 0.0 { psi / (2.0 * lam) } else { 0.0 }, power, mdot_corr: m * th / (si.p / cfg.p_ref), n_corr: rt.c.omega / th, u, torque }; // E-C01，E-C02，E-C04
             if add {
-                // 風上の容積から |ṁ| h_up を引き，風下の容積へ |ṁ|(h_up + σU²) を足す（E-C07）．差は動力 P_c（E-C08）．ṁ → 0 で両方とも 0 へ連続
+                // 風上の容積から |ṁ| h_up を引き，風下の容積へ |ṁ|(h_up + λU²) を足す（E-C07）．差は動力 P_c（E-C08）．ṁ → 0 で両方とも 0 へ連続
                 let (up, dn, st_up) = if m >= 0.0 { (ci, co, si) } else { (co, ci, so) };
                 let am = m.abs();
-                let (e_in, e_out) = crate::turbo::energy_flows(m, si.h, so.h, cfg.sigma, u); // E-C07
+                let (e_in, e_out) = crate::turbo::energy_flows(m, si.h, so.h, lam, u); // E-C07
                 self.vols[ci].k[1] += e_in;
                 self.vols[co].k[1] += e_out;
                 let ku = &mut self.vols[up].k;

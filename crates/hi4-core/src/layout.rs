@@ -267,7 +267,7 @@ impl Inline4 {
     pub fn standard_na() -> Self {
         use crate::{CamPhase, Combustion, CylinderWall, Geometry, IgnitionControl, Injection, Valve};
         let valve = |open: f64, d_v: f64| Valve { theta_o: open.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
-        let comb = Combustion { c_b: 9.5, c_d: 1.4, control: Some(IgnitionControl { margin: 0.9, ..Default::default() }), ..Default::default() };
+        let comb = Combustion { c_b: 9.5, c_d: 1.4, x_k: 0.95, control: Some(IgnitionControl { margin: 0.9, ..Default::default() }), ..Default::default() };
         let c = CylinderConfig {
             name: "気筒".into(),
             geom: Geometry { bore: 0.084, stroke: 0.090, rod: 0.145, cr: 10.0 },
@@ -280,7 +280,8 @@ impl Inline4 {
         };
         let mut e = Inline4::new(c, Y_AIR, Some(RealGas::default()));
         e.reactions = true;
-        e.dynamics = Some(crate::system::Dynamics::new(crate::system::Dyno::Fixed));
+        // 機関の摩擦の定数（S-31 の手順 9 の 5）
+        e.dynamics = Some(crate::system::Dynamics { f0: 25.0e3, f1: 0.005, f2: 10.0e3, ..crate::system::Dynamics::new(crate::system::Dyno::Fixed) });
         e.exhaust_limit = Some(crate::system::ExhaustLimit::new(1.0));
         e.friction = true;
         e.exhaust_wall = Some(900.0);
@@ -289,10 +290,12 @@ impl Inline4 {
         e
     }
 
-    /// 標準の設定（S-31）の過給：NA の設定に，過給機（S-22 の既定），インタークーラ，過給圧の制御（比例 2，積分 0.2，下限 1），簡易計算の排気の温度 1250 K．触媒は尾管．
+    /// 標準の設定（S-31）の過給：NA の設定に，過給機（S-22 の既定），インタークーラ，過給圧の制御（比例 2，積分 0.2，下限 0），コンプレッサの定数，ウェイストゲートの最大の面積，簡易計算の排気の温度 1250 K．触媒は尾管．
     pub fn standard_turbo() -> Self {
         let mut e = Self::standard_na();
-        e.turbo = Some(TurboSetup { intercooler: Some(Intercooler::default()), t03: 1250.0, eta_v: 1.10, k_p: 2.0, k_wg: 0.2, psi_wg: 1.0, ..Default::default() });
+        // コンプレッサの定数（公開の map を無次元にした値），ウェイストゲートの最大の面積（2 倍），過給圧の制御の下限 0（S-31 の手順 9）
+        let comp = crate::turbo::CompressorConfig { sigma: 0.874, k_lambda: 2.41, psi_0: 0.972, h: 0.0092, w: 0.033, ..Default::default() };
+        e.turbo = Some(TurboSetup { intercooler: Some(Intercooler::default()), t03: 1250.0, eta_v: 1.10, k_p: 2.0, k_wg: 0.2, psi_wg: 0.0, comp, a_wg_max: 6.0e-4, ..Default::default() });
         e.catalyst = Some(Catalyst::at(0.3));
         e
     }
@@ -770,7 +773,7 @@ impl Inline4 {
             recirc: tc.recirc.map(|(a_max, dp_open, dp_close)| crate::turbo::Recirc { valve: n_wg, up: throttle_vol, st: 0, a_max, dp_open, dp_close }),
             throttle: self.throttle_move.map(|(psi1, t0, t_th)| crate::turbo::ThrottleMove { pipe: 0, left: true, psi0: self.intake_psi, psi1, t0, t_th }),
             shafts: vec![crate::turbo::Shaft { compressor: 0, turbine: 0, i_tc: tc.i_tc, eta_m: tc.eta_m, omega0: w0 }],
-            boost: Some(crate::turbo::BoostControl { volume: 0, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control, k_p: tc.k_p, psi_wg: tc.psi_wg, throttle: Some((0, true)) }),
+            boost: Some(crate::turbo::BoostControl { volume: throttle_vol, valve: 0, valve2: twin.map(|_| 1), p_target: tc.p_target, a_max: tc.a_wg_max, k_wg: tc.k_wg, on: tc.control, k_p: tc.k_p, psi_wg: tc.psi_wg, throttle: Some((0, true)) }),
             intercooler: tc.intercooler.map(|ic| crate::turbo::IcProbe { pipe: Self::PIPE_IC, tank_in: 2, tank_out: 5, tw: ic.tw }),
             ..Default::default()
         })

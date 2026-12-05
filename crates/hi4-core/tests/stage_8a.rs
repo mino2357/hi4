@@ -49,6 +49,30 @@ fn conservation_standard_settings() {
     }
 }
 
+/// K-14 の組（E-B01．S-22 の手順 2）：過給圧は，スロットルの前の容積（インタークーラの出口）の圧力の 1 サイクルの平均．
+/// 標準の過給の系でスロットルを絞ると（開口の比 0.05），サージタンクの圧力はスロットルの前より大きく下がる．記録した過給圧は，スロットルの前の容積の圧力の平均に合い，サージタンクの平均とは離れている．
+#[test]
+fn k14_e_b01_boost_measured_before_throttle() {
+    let mut e = standard(true, false);
+    e.intake_psi = 0.05;
+    let mut s = e.build().unwrap();
+    let period = 4.0 * PI / (3000.0 * PI / 30.0);
+    let n = 720;
+    let (mut p_before, mut p_tank) = (0.0, 0.0);
+    for _ in 0..n {
+        s.step(period / n as f64).unwrap();
+        p_before += s.volume_state(5).p / n as f64;
+        p_tank += s.volume_state(0).p / n as f64;
+    }
+    if s.boost_series().count() < 1 {
+        s.step_once(f64::INFINITY).unwrap();
+    }
+    let pb = s.boost_series().next().unwrap().p_boost;
+    println!("K-14（E-B01）：記録した過給圧 {:.3} kPa，スロットルの前の容積の平均 {:.3} kPa，サージタンクの平均 {:.3} kPa", pb / 1e3, p_before / 1e3, p_tank / 1e3);
+    assert!(p_before - p_tank > 5e3, "スロットルが絞れていない（前後の差 {:.2} kPa）", (p_before - p_tank) / 1e3);
+    assert!((pb - p_before).abs() < 0.2 * (p_before - p_tank) && (pb - p_before).abs() < 0.01 * p_before, "K-14（E-B01）：記録した過給圧が，スロットルの前の容積の圧力の平均に合わない");
+}
+
 /// 触媒の担体の組み込み（S-31 のテストの 2，手順 5）：担体を入れると，管が 2 本（担体，残り），容積が 2 つ増える．担体を置いた管と残りの管の長さの和に担体の長さを足すと，もとの管の長さ．
 /// 担体のセルは 5 個で，セルの幅の最小は，担体の無い系と同じ（全体の刻みを縮めない．利用者の指摘）．
 #[test]

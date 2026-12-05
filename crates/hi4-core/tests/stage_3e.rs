@@ -198,6 +198,62 @@ fn run_cycles(s: &mut System, n: usize) {
     }
 }
 
+/// K-147（判定 A）：ノックの指標を数える区切り x_K（E-Q02）．点火を固定した 1 気筒（ノックする運転点）で，
+/// (1) x_K を，燃える割合 η_b より大きくすると（区切りの角度が燃焼の終わりを超える），記録する指標が x_K = 1 の値とビットまで同じ．
+/// (2) x_K < 1 では，記録する指標は x_K = 1 の値より小さく（燃えた割合が x_K に達した角度で止まり，その後は増えない），小さい x_K ほど小さい．
+/// (3) 「指標が 1 に達した角度での燃えた割合が x_K より小さい」ことと「記録する指標が 1 以上」が一致する．
+/// 点火が固定なので，指標は筒内の状態に戻らない：最高圧力は，どの x_K でも同じ（区切りの角度が刻みの切れ目になる分の，離散化の誤差の大きさだけ動く）．
+#[test]
+fn k147_e_q02_knock_window() {
+    let run = |x_k: f64| {
+        let comb = Combustion { octane: 85.0, ignition: (-10f64).to_radians(), x_k, ..Default::default() };
+        let mut s = engine(comb, 1.6 * P_ATM);
+        run_cycles(&mut s, 3);
+        s.cylinder(0).last_cycle().unwrap()
+    };
+    let xs = [1.0, 0.999, 0.99, 0.95, 0.9, 0.7, 0.5, 0.3, 0.1];
+    let recs: Vec<_> = std::thread::scope(|sc| {
+        let hs: Vec<_> = xs.iter().map(|&x| sc.spawn(move || run(x))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let base = recs[0];
+    let cb = Combustion::default();
+    let dtb = base.theta_e - base.theta_s;
+    assert!(base.knock && base.ik_onset.is_finite() && base.eta_b > 0.99, "K-147：ノックする運転点になっていない（I_K,e {}，η_b {}）", base.ik_e, base.eta_b);
+    // 指標が 1 に達した角度（ステップの終わりの値）と，その 1 ステップ前（刻みの上限 0.5°）での燃えた割合
+    let xb_on = hi4_core::cylinder::wiebe_fraction(&cb, base.ik_onset, base.theta_s, dtb);
+    let xb_before = hi4_core::cylinder::wiebe_fraction(&cb, base.ik_onset - 0.5f64.to_radians(), base.theta_s, dtb);
+    println!("K-147：x_K = 1 の I_K,e {:.4}，指標が 1 に達した角度での燃えた割合 {xb_on:.4}（1 ステップ前 {xb_before:.4}），η_b {:.4}", base.ik_e, base.eta_b);
+    let mut prev = f64::INFINITY;
+    for (x, r) in xs.iter().zip(&recs) {
+        println!("K-147 x_K {x}：I_K,e {:.6}，ノック {}，最高圧力 {:.6} MPa", r.ik_e, r.knock, r.p_max / 1e6);
+        // 区切りの角度は時間の刻みの切れ目になるので，刻みの並びが変わる分（離散化の誤差の大きさ）だけ動く
+        assert!((r.p_max / base.p_max - 1.0).abs() < 1e-4, "K-147：区切りが筒内の状態を変えた（x_K {x}：最高圧力 {} と {}）", r.p_max, base.p_max);
+        if *x > base.eta_b {
+            assert_eq!(r.ik_e.to_bits(), base.ik_e.to_bits(), "K-147：区切りが燃焼の終わりを超えるのに，指標が x_K = 1 の値と違う（x_K {x}）");
+        } else {
+            assert!(r.ik_e < prev && r.ik_e < base.ik_e, "K-147：区切りを早くしても指標が小さくならない（x_K {x}：{}，前 {prev}）", r.ik_e);
+        }
+        prev = r.ik_e;
+        assert_eq!(r.knock, r.ik_e >= 1.0);
+        // 同値：区切りが，指標が 1 に達した角度より後なら 1 以上．1 ステップ以上前なら 1 未満（その間の区切りは，刻みの幅の中なので判定しない）
+        if *x >= xb_on {
+            assert!(r.ik_e >= 1.0, "K-147：指標が 1 に達した後の区切りなのに，記録が 1 未満（x_K {x}）");
+        } else if *x < xb_before {
+            assert!(r.ik_e < 1.0, "K-147：指標が 1 に達する前の区切りなのに，記録が 1 以上（x_K {x}）");
+        }
+    }
+    assert!(recs.iter().any(|r| r.ik_e < 1.0) && recs.iter().filter(|r| r.ik_e >= 1.0).count() >= 2, "K-147：区切りの両側を確かめていない");
+    // 設定の誤り
+    for bad in [0.0, -0.1, 1.5, f64::NAN] {
+        let comb = Combustion { x_k: bad, ..Default::default() };
+        let g = RealGas::default();
+        let y = premixed(&g, 1.0);
+        let r = System::build(SystemParts { cylinders: vec![(cyl(comb, 0.0, false), CylinderInit { p: P_ATM, t: 330.0, y, burned: None })], engine: Some(Engine::new(3000.0)), real: Some(g), ..Default::default() });
+        assert!(r.is_err(), "K-147：x_K = {bad} を通した");
+    }
+}
+
 /// 長い試験（K-84．機関）：ノックが起きる運転点（吸気 `p_in`，オクタン価 `on`）で制御を入れて回し，収束した点火時期 θ* で I_K,e < 1，
 /// θ* − δθ_ign に固定した運転で I_K,e ≥ 1．ノックが起きない運転点では，θ_50 が目標に δθ_ign の幅で合う．
 #[test]
