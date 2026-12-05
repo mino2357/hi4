@@ -230,7 +230,7 @@
 | `tools/dev/model_graph.tpl.html` | 29058 |
 | `tools/dev/model_page.js` | 4537 |
 | `tools/dev/model_selftest.js` | 3025 |
-| `tools/dev/realcheck.js` | 4844 |
+| `tools/dev/realcheck.js` | 5538 |
 | `tools/dev/scope.js` | 1401 |
 | `tools/dev/trace.js` | 2436 |
 | `tools/dev/verify.js` | 2882 |
@@ -292,3 +292,4 @@
 | `docs/changes/2026-12-05-profile.md` | 14681 |
 | `docs/changes/2026-12-06-core-physics-audit.md` | 27131 |
 | `docs/changes/2026-12-06-core-physics-sources.md` | 6794 |
+| `docs/changes/2026-12-06-impl-core-physics.md` | 4306 |

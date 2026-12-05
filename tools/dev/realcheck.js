@@ -2,7 +2,7 @@
 // 実機の 2 L 級の直噴の過給機関の代表点と，標準の設定（S-31）の計算を並べる（Phase 3 の道具．2026-12-06）．
 // 判定はしない（合わせ込まない．G-03 の C-7）．見るのは，桁と向きが実機の範囲に入っているか．
 // 使い方：npm run realcheck -- [--jobs 2] [--cycles 60] [--part 160] [key=value ...（全部の点に足す．point の引数）]
-//   --jobs   同時に走らせる本数（既定 2．開発機で普段使ってよいのは 2 コアまで）
+//   --jobs   同時に走らせる本数（既定 2．開発機で普段使ってよいのは 2 コアまで）．点は 7 つ（全開 3，部分負荷 2，高い過給 2）
 //   --cycles 全開の点のサイクルの数，--part 部分負荷の点のサイクルの数（スロットルを動かして BMEP を寄せるので長い）
 // 参考の範囲の出典は docs/changes/2026-12-06-core-physics-sources.md．
 'use strict';
@@ -24,19 +24,27 @@ const points = [
   { name: '1500 全開', a: ['kind=turbo', 'rpm=1500', `cycles=${cycles}`] },
   { name: '3000 全開', a: ['kind=turbo', 'rpm=3000', `cycles=${cycles}`] },
   { name: '5500 全開', a: ['kind=turbo', 'rpm=5500', `cycles=${cycles}`] },
-  { name: '2000，0.2 MPa', a: ['kind=turbo', 'rpm=2000', 'psi=0.016', 'bmep=0.2', `cycles=${part}`] },
-  { name: '2000，0.8 MPa', a: ['kind=turbo', 'rpm=2000', 'psi=0.038', 'bmep=0.8', `cycles=${part}`] },
+  // 部分負荷：過給圧の目標を大気圧より下げて，ウェイストゲートを開けさせる（軽い負荷の運転の仕方．S-31 の手順 9 の 4）
+  { name: '2000，0.2 MPa', a: ['kind=turbo', 'rpm=2000', 'psi=0.016', 'bmep=0.2', 'p_target=95', `cycles=${part}`] },
+  { name: '2000，0.8 MPa', a: ['kind=turbo', 'rpm=2000', 'psi=0.038', 'bmep=0.8', 'p_target=95', `cycles=${part}`] },
+  // 高い過給（燃焼の期間が短くなりすぎないかを見る．利用者の指示．2026-12-06）
+  { name: '3000，目標 200 kPa', a: ['kind=turbo', 'rpm=3000', 'p_target=200', `cycles=${cycles}`] },
+  { name: '3000，目標 250 kPa', a: ['kind=turbo', 'rpm=3000', 'p_target=250', `cycles=${cycles}`] },
 ];
 
 // 行：[見出し，point の出力の欄から値を作る関数，参考の範囲（文字）]
 const num = (d, k) => Number(d[k]);
 const rows = [
   ['BMEP [MPa]', (d) => num(d, 'bmep_MPa').toFixed(3), '全開：2.34（最大トルク），1.87（6000 rpm）．過給圧の目標が違う（下の行で比べる）'],
-  ['過給圧（サージタンク）[kPa]', (d) => num(d, 'p_surge_kPa').toFixed(1), '全開：220 まで（B サイクル版）'],
+  ['サージタンクの圧力 [kPa]', (d) => num(d, 'p_surge_kPa').toFixed(1), '全開：220 まで（B サイクル版）'],
+  ['過給圧（スロットルの前）[kPa]', (d) => num(d, 'p_boost_kPa').toFixed(1), '–'],
   ['BMEP ÷ 過給圧 [–]', (d) => (num(d, 'bmep_MPa') * 1e3 / num(d, 'p_surge_kPa')).toFixed(1), '9.2（320 N·m，220 kPa から）'],
   ['BSFC [g/kWh]', (d) => num(d, 'bsfc_g_kWh').toFixed(0), '最良 233．2000 rpm，0.2 MPa で 337'],
   ['正味熱効率 [%]', (d) => num(d, 'bte_pct').toFixed(1), '最良 35.8．2000 rpm，0.2 MPa で 24.7．全開 25〜29'],
   ['θ50 [°ATDC]', (d) => num(d, 'th50_deg').toFixed(1), 'MBT 6〜8．ノックの限界で +8 以上．安定の限界 30'],
+  ['点火 [°ATDC]', (d) => num(d, 'ign_deg').toFixed(1), '–'],
+  ['燃焼の期間（燃えた割合 10〜90 %）[°]', (d) => num(d, 'burn1090_deg').toFixed(1), '速い燃焼の機関で 20 前後（点火から 10／50／90 % が 15／25／35°）'],
+  ['ノックの指標（区切りでの値）[–]', (d) => num(d, 'ik_max').toFixed(2), '（1 以上でノック）'],
   ['当量比 [–]', (d) => num(d, 'phi_cyl').toFixed(3), '増量の境目：タービンの前 1203 K'],
   ['タービンの前の温度 [K]', (d) => num(d, 't3_K').toFixed(0), '許容 1223（Audi），1323（Garrett）'],
   ['サージタンクの温度 [K]', (d) => num(d, 't_surge_K').toFixed(0), '313'],
