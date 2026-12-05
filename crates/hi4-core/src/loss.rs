@@ -132,7 +132,7 @@ pub struct LossSplit {
     /// 理論サイクルの効率（E-LB09）と，そのときの比熱比（気筒の平均）
     pub eta_otto: f64,
     pub gamma: f64,
-    /// 未燃損失（E-LB05），冷却損失（E-LB06），時間損失（E-LB07），実在の気体の損失（E-LB08），弁の時期の分（E-LB12），残り（E-LB10）
+    /// 未燃損失（E-LB05），冷却損失（E-LB06），時間損失（E-LB07），実在の気体の損失（E-LB08），閉じた区間の外の仕事（E-LB12．正なら得），残り（E-LB10．弁の時期による損失を含む）
     pub d_ub: Option<f64>,
     pub d_cool: Option<f64>,
     pub d_time: Option<f64>,
