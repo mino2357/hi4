@@ -289,3 +289,4 @@
 | `docs/changes/2026-12-05-impl-stage8a.md` | 3352 |
 | `docs/changes/2026-12-05-preset-review.md` | 19263 |
 | `docs/changes/2026-12-05-profile.md` | 14681 |
+| `docs/changes/2026-12-06-core-physics-audit.md` | 1781 |
