@@ -284,4 +284,4 @@
 | `docs/changes/2026-12-05-elb12-name.md` | 616 |
 | `docs/changes/2026-12-05-impl-stage7a.md` | 5164 |
 | `docs/changes/2026-12-05-impl-stage7b.md` | 7438 |
-| `docs/changes/2026-12-05-preset-review.md` | 6835 |
+| `docs/changes/2026-12-05-preset-review.md` | 7192 |
