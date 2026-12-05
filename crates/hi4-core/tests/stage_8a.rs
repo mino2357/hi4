@@ -106,3 +106,41 @@ fn long_conservation_standard_two_cycles() {
         assert!(r.e_fuel > 0.0 && rest.abs() <= 1e-9 * r.e_fuel, "標準の設定の保存の誤差が大きい：{rest:e} J");
     }
 }
+
+/// K-11 の標準の設定の分（S-22 の手順 4 の 1．インタークーラの壁温を使う簡易計算）：標準の過給の系を作った直後の過給機の回転とウェイストゲートの面積が，簡易計算の解とちょうど同じ．
+#[test]
+fn k11_e_m01_e_m03_standard_initial_from_simple() {
+    let e = Inline4::standard_turbo();
+    let r = e.simple_match().unwrap();
+    let s = e.build().unwrap();
+    println!("K-11（標準の設定）：簡易計算 ω {:.1} 千 rpm，A_wg {:.4e} m²，過給圧 {:.1} kPa（届く {}）", r.omega * 30.0 / PI / 1e3, r.a_wg, r.p_boost / 1e3, r.reachable);
+    assert!(r.solved);
+    assert_eq!(s.shaft_state(0).0, r.omega, "K-11：ω_tc の初めの値が簡易計算の解でない");
+    assert_eq!(s.valve_area(0), r.a_wg, "K-11：A_wg の初めの値が簡易計算の解でない");
+}
+
+/// 測ること（S-31 の 4．手で走らせる）：標準の過給の系で，スロットルを急に閉じたとき（2 サイクル回した後，50 ms で開口の比 1 → 0.05）．CFL 数 0.5 と 0.8 で，
+/// 計算が止まらず，状態が有限で正であることと，スロットルの前の圧力の最大を比べる．
+#[test]
+#[ignore]
+fn measure_cfl_throttle_closing() {
+    for cfl in [0.5, 0.8] {
+        let mut e = Inline4::standard_turbo();
+        e.cfl = cfl;
+        let period = 4.0 * PI / (3000.0 * PI / 30.0);
+        e.throttle_move = Some((0.05, 2.0 * period, 0.05));
+        let mut s = e.build().unwrap();
+        let (mut pmax, mut pmin) = (0.0f64, f64::INFINITY);
+        for _ in 0..(5 * 720) {
+            s.step(period / 720.0).unwrap();
+            for i in 0..6 {
+                let v = s.volume_state(i);
+                assert!(v.p > 0.0 && v.t > 0.0 && v.p.is_finite() && v.t.is_finite(), "容積 {i} の状態が有限で正でない（CFL 数 {cfl}）");
+            }
+            // スロットルの前（インタークーラの出口のタンク．容積 5）と，サージタンク（容積 0）
+            pmax = pmax.max(s.volume_state(5).p);
+            pmin = pmin.min(s.volume_state(0).p);
+        }
+        println!("CFL 数 {cfl}：5 サイクル，{} ステップ，スロットルの前の圧力の最大 {:.2} kPa，サージタンクの圧力の最小 {:.2} kPa，過給機 {:.2} 千 rpm", s.steps(), pmax / 1e3, pmin / 1e3, s.shaft_state(0).0 * 30.0 / PI / 1e3);
+    }
+}

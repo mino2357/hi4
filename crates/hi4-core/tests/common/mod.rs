@@ -58,6 +58,10 @@ pub fn pipe_with(mut cfg: PipeConfig, f: impl Fn(f64) -> (f64, f64, f64, [f64; 6
         Ok("mc") => cfg.limiter = hi4_core::Limiter::Mc,
         _ => {}
     }
+    // 比べるために，環境変数で CFL 数を替えられる（既定は設定のまま．S-31 の測ることの 4）
+    if let Some(c) = std::env::var("HI4_CFL").ok().and_then(|v| v.parse().ok()) {
+        cfg.cfl = c;
+    }
     let n = cfg.dx.len();
     let mut x = 0.0;
     let init: Vec<Prim> = (0..n)
