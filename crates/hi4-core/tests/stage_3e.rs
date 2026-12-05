@@ -254,6 +254,179 @@ fn k147_e_q02_knock_window() {
     }
 }
 
+/// 掃気の検査の系：1 気筒と管．吸気弁を 30° 早く開いて（320°），排気弁と同時に開く時期を作る．`closed` なら管の外の端を閉じる（保存の検査）．
+fn scav_engine(scav: Option<hi4_core::cylinder::Scavenging>, closed: bool) -> System {
+    let g = RealGas::default();
+    let y = premixed(&g, 1.0);
+    let n = 14;
+    let mk = || {
+        let mut c = PipeConfig::uniform(air(), n, 0.3, 0.04);
+        c.real = Some(g.clone());
+        c.reactions = true;
+        c
+    };
+    let p_in = 1.6 * P_ATM;
+    let rho_i = rho_pt(&g, p_in, 300.0, &y);
+    let rho_e = rho_pt(&g, P_ATM, 300.0, &hi4_core::Y_AIR);
+    let mut en = Engine::new(3000.0);
+    en.theta0 = PI;
+    let (intake, exhaust) = if closed { (Link::Fixed(EndConfig::closed()), Link::Fixed(EndConfig::closed())) } else { (Link::Fixed(EndConfig { psi: 1.0, p0: p_in, t0: 300.0, y0: y }), Link::Fixed(EndConfig { psi: 1.0, p0: P_ATM, t0: 300.0, y0: hi4_core::Y_AIR })) };
+    let mut c = cyl(Combustion { ignition: (-5f64).to_radians(), ..Default::default() }, 0.009, true);
+    c.intake = valve(320.0, 0.009, 0.033);
+    System::build(SystemParts {
+        pipes: vec![(mk(), vec![Prim { rho: rho_i, u: 0.0, p: p_in, y }; n]), (mk(), vec![Prim { rho: rho_e, u: 0.0, p: P_ATM, y: hi4_core::Y_AIR }; n])],
+        cylinders: vec![(c, CylinderInit { p: p_in, t: 330.0, y, burned: None })],
+        links: vec![[intake, Link::Cylinder { index: 0, intake: true }], [Link::Cylinder { index: 0, intake: false }, exhaust]],
+        engine: Some(en),
+        scavenging: scav,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+/// K-150（判定 A）：掃気（E-Z15〜E-Z17）．式の検査（組成，比 enthalpy，0/0 の分岐，非負の上限）．
+#[test]
+fn k150_e_z15_e_z16_e_z17_scavenge_function() {
+    use hi4_core::cylinder::{scavenge, ScavengeIn, Scavenging};
+    use hi4_core::thermo::Warm;
+    let g = RealGas::default();
+    let h_at = |y: &[f64; NY], t: f64, p: f64| {
+        let mut w = Warm::default();
+        let rho = rho_pt(&g, p, t, y);
+        let pr = g.props(t, rho, y, &mut w).unwrap();
+        pr.e + pr.r * t
+    };
+    let (t, p, m) = (1000.0, 1.3e5, 5e-4);
+    let fresh = premixed(&g, 0.0); // 空気だけ
+    let f = 1.0 / (g.af_st() + 1.0);
+    let burned = [0.0, 0.0, 1.0 - f, f, 0.0, 0.0];
+    let mix = |xb: f64| -> [f64; NY] { std::array::from_fn(|k| (1.0 - xb) * fresh[k] + xb * burned[k]) };
+    let inlet = ScavengeIn { mdot: 0.05, y: fresh, h: h_at(&fresh, 320.0, p) };
+    // (4) x_b = 0，x_b = 1：組成は筒内のまま（0/0 にならない）
+    for (name, y) in [("x_b = 0", fresh), ("x_b = 1", burned)] {
+        let o = scavenge(&g, &Scavenging { beta: 1e6, sigma: 0.0 }, &y, t, p, m, 0.05, 1e-5, None).unwrap();
+        assert!(o.y.iter().zip(&y).all(|(a, b)| a.to_bits() == b.to_bits()) && o.t == t && o.w == 0.0, "K-150：{name} で組成が変わった（{:?}）", o.y);
+    }
+    // β = 0，σ = 0：組成も温度もそのまま
+    let y = mix(0.3);
+    let o0 = scavenge(&g, &Scavenging::default(), &y, t, p, m, 0.05, 1e-5, Some(inlet)).unwrap();
+    assert!(o0.y.iter().zip(&y).all(|(a, b)| a.to_bits() == b.to_bits()) && o0.t == t && o0.w == 0.0);
+    // (3) β が大きい：出る気体は既燃ガスだけ（未燃の成分は 0，既燃の成分の和は 1）
+    let ob = scavenge(&g, &Scavenging { beta: 1e6, sigma: 0.0 }, &y, t, p, m, 0.05, 1e-5, None).unwrap();
+    assert!(ob.y[0] == 0.0 && ob.y[1] == 0.0, "K-150：β が大きいのに未燃の成分が出る（{:?}）", ob.y);
+    judge_a("K-150 β 大：既燃の成分の和", ob.y[2] + ob.y[3] - 1.0, 4.0, 1.0);
+    // β が中くらい：既燃の割合が (1 + β) 倍
+    let o2 = scavenge(&g, &Scavenging { beta: 1.0, sigma: 0.0 }, &y, t, p, m, 0.05, 1e-5, None).unwrap();
+    judge_a("K-150 β = 1：既燃の割合", o2.y[2] + o2.y[3] - 0.6, 8.0, 1.0);
+    judge_a("K-150 β = 1：成分の和", o2.y[0] + o2.y[1] + o2.y[2] + o2.y[3] - 1.0, 8.0, 1.0);
+    // 非負の上限：1 ステップに出る既燃ガス（ṁ_ex Δt x̃_b）が，筒内の量（m x_b）を超えない
+    let y_small = mix(1e-4);
+    for (m_ex, dt) in [(0.05, 1e-5), (0.5, 1e-3), (5.0, 1e-3)] {
+        let o = scavenge(&g, &Scavenging { beta: 1e9, sigma: 0.0 }, &y_small, t, p, m, m_ex, dt, None).unwrap();
+        let (out, have) = (m_ex * dt * (o.y[2] + o.y[3]), m * (y_small[2] + y_small[3]));
+        println!("K-150 非負の上限（ṁ_ex {m_ex}，Δt {dt}）：1 ステップに出る既燃ガス {out:.4e} kg，筒内 {have:.4e} kg");
+        assert!(out <= have * (1.0 + 1e-12) || o.y[2] + o.y[3] <= y_small[2] + y_small[3], "K-150：1 ステップに出る既燃ガスが筒内の量を超える");
+    }
+    // (5) σ：抜ける分 w の組成と比 enthalpy は吸気の値．容器の温度は筒内より低い
+    for (sigma, m_ex) in [(0.3, 0.05), (1.0, 0.05), (1.0, 0.2)] {
+        let sc = Scavenging { beta: 1.0, sigma };
+        let o = scavenge(&g, &sc, &y, t, p, m, m_ex, 1e-5, Some(inlet)).unwrap();
+        let w = (sigma * inlet.mdot / m_ex).min(1.0);
+        judge_a(&format!("K-150 σ {sigma}：抜ける割合"), o.w - w, 4.0, 1.0);
+        for k in 0..NY {
+            judge_a(&format!("K-150 σ {sigma}：成分 {k}"), o.y[k] - ((1.0 - w) * o2.y[k] + w * fresh[k]), 8.0, 1.0);
+        }
+        let h_want = (1.0 - w) * o2.h + w * inlet.h;
+        judge_a(&format!("K-150 σ {sigma}：比 enthalpy"), o.h - h_want, 16.0, o2.h.abs() + inlet.h.abs());
+        // 容器の温度は，その組成で比 enthalpy が h_ex になる温度
+        let back = h_at(&o.y, o.t, p);
+        println!("K-150 σ {sigma}（ṁ_ex {m_ex}）：w {:.3}，容器の温度 {:.2} K（筒内 {t} K，吸気 320 K），h_ex {:.1} J/kg（その温度と組成から {:.1}）", o.w, o.t, o.h, back);
+        assert!(o.t < t && o.t >= 320.0 - 1e-6, "K-150：容器の温度が，筒内と吸気の間にない（{}）", o.t);
+        assert!((back - o.h).abs() <= 1e-6 * (o2.h.abs() + inlet.h.abs()), "K-150：容器の温度が h(T_ex, Y_ex) = h_ex を満たさない（{back} と {}）", o.h);
+    }
+    // 吸気が入っていない，排気が出ていない：抜けない
+    for (m_in, m_ex) in [(0.0, 0.05), (-0.01, 0.05)] {
+        let o = scavenge(&g, &Scavenging { beta: 0.0, sigma: 1.0 }, &y, t, p, m, m_ex, 1e-5, Some(ScavengeIn { mdot: m_in, ..inlet })).unwrap();
+        assert!(o.w == 0.0 && o.t == t);
+    }
+    // 抜ける量の上限：筒内に無い成分は抜けない（筒内が既燃ガスだけなら w = 0）
+    let o = scavenge(&g, &Scavenging { beta: 0.0, sigma: 1.0 }, &burned, t, p, m, 0.05, 1e-5, Some(inlet)).unwrap();
+    assert_eq!(o.w, 0.0, "K-150：筒内に無い成分が抜けた");
+}
+
+/// K-150（判定 A）：掃気を入れた系．(1) β = σ = 0 を置いた系が，置かない系とビットまで同じ．(2) β と σ を入れても，質量，全エネルギー，元素が保存する．
+/// (3) β = 10^6，σ = 1 で回しても，筒内と管のどの成分も負にならない．
+#[test]
+fn k150_e_z15_e_z16_e_z17_scavenge_system() {
+    use hi4_core::cylinder::Scavenging;
+    let g = RealGas::default();
+    // (1) ビットまで同じ
+    let run = |sc: Option<Scavenging>| {
+        let mut s = scav_engine(sc, false);
+        run_cycles(&mut s, 2);
+        (s.totals(), s.cylinder(0).last_cycle().unwrap())
+    };
+    let ((a, ra), (b, rb)) = std::thread::scope(|sc| {
+        let h = sc.spawn(|| run(Some(Scavenging::default())));
+        (run(None), h.join().unwrap())
+    });
+    assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()) && ra.p_max.to_bits() == rb.p_max.to_bits(), "K-150：β = σ = 0 が，置かない系と違う");
+    // (2) 保存（外の端を閉じる），(3) 非負（外の端を開く）
+    let omega = 3000.0 * PI / 30.0;
+    std::thread::scope(|scope| {
+        for sc in [Scavenging { beta: 2.0, sigma: 0.3 }, Scavenging { beta: 1e6, sigma: 1.0 }] {
+            let g = g.clone();
+            scope.spawn(move || {
+                let mut s = scav_engine(Some(sc), true);
+                let a = s.totals();
+                let (w0, q0) = (s.cylinder(0).work_total(), s.cylinder(0).heat_total());
+                let mut min_y = f64::INFINITY;
+                // 燃焼，排気，吸気弁と排気弁が同時に開く時期を通る 1.2 サイクル
+                for _ in 0..432 {
+                    s.step(2f64.to_radians() / omega).unwrap();
+                    let st = s.cylinder(0).state_now();
+                    min_y = st.y_u.iter().cloned().fold(min_y, f64::min);
+                }
+                let b = s.totals();
+                let (work, heat) = (s.cylinder(0).work_total() - w0, s.cylinder(0).heat_total() - q0);
+                let n_ops = s.steps() as f64 * 3.0 * 200.0;
+                let name = format!("掃気 β {}，σ {}", sc.beta, sc.sigma);
+                println!("K-150 {name}：仕事 {work:.3} J，壁への熱 {heat:.3} J，筒内の成分の最小 {min_y:.3e}，trapping ratio {:?}", s.cylinder(0).last_cycle().map(|r| r.tr));
+                judge_a(&format!("K-150 保存（{name}の質量）"), b[0] - a[0], n_ops, a[0]);
+                judge_a(&format!("K-150 保存（{name}のエネルギー）"), (b[1] - a[1]) + work + heat, n_ops, a[1].abs() + work.abs() + heat.abs());
+                let elem = |t: &[f64; 8]| g.elements(&[t[2], 0.0, t[4], t[5] + t[3], t[6], t[7]]).0;
+                let (ea, eb) = (elem(&a), elem(&b));
+                for k in 0..4 {
+                    judge_a(&format!("K-150 保存（{name}の元素 {k}）"), eb[k] - ea[k], n_ops, ea.iter().cloned().fold(0.0, f64::max));
+                }
+                assert!(min_y >= -1e-12, "K-150：{name} で筒内の成分が負になった（{min_y}）");
+            });
+        }
+        // (3) 外の端を開いた運転（掃気が実際に起きる）：3 サイクル回して，筒内の成分が負にならず，排気へ出た組成に掃気が効いている
+        scope.spawn(|| {
+            let mut out = vec![];
+            for sc in [None, Some(Scavenging { beta: 1e6, sigma: 1.0 })] {
+                let mut s = scav_engine(sc, false);
+                let mut min_y = f64::INFINITY;
+                for _ in 0..1080 {
+                    s.step(2f64.to_radians() / omega).unwrap();
+                    min_y = s.cylinder(0).state_now().y_u.iter().cloned().fold(min_y, f64::min);
+                    for i in 0..2 {
+                        for c in 0..s.pipe(i).n() {
+                            min_y = s.pipe(i).prim(c).y.iter().cloned().fold(min_y, f64::min);
+                        }
+                    }
+                }
+                let r = s.cylinder(0).last_cycle().unwrap();
+                println!("K-150 外の端を開いた運転（{sc:?}）：成分の最小 {min_y:.3e}，残留ガスの割合 {:.4}，排気へ抜けた未燃の空気 {:.3} mg，trapping ratio {:.4}", r.xb_ivc, r.m_sc * 1e6, r.tr);
+                assert!(min_y >= -1e-12, "K-150：成分が負になった（{sc:?}：{min_y}）");
+                out.push(r);
+            }
+            assert!(out[1].m_sc > out[0].m_sc, "K-150：σ = 1 で，排気へ抜ける未燃の空気が増えない（掃気が働いていない）");
+        });
+    });
+}
+
 /// 長い試験（K-84．機関）：ノックが起きる運転点（吸気 `p_in`，オクタン価 `on`）で制御を入れて回し，収束した点火時期 θ* で I_K,e < 1，
 /// θ* − δθ_ign に固定した運転で I_K,e ≥ 1．ノックが起きない運転点では，θ_50 が目標に δθ_ign の幅で合う．
 #[test]

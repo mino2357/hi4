@@ -119,6 +119,32 @@ impl Valve {
     }
 }
 
+/// 弁の流量係数の式の設定（E-L03．S-08 の手順 10）：傾き $\alpha$ と上下限．$C_{d,0}$ は弁の設定の `cd`．既定は $\alpha = 0$，下限 0，上限 1（揚程によらない）．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CdLaw {
+    pub alpha: f64,
+    pub cd_min: f64,
+    pub cd_max: f64,
+}
+
+impl Default for CdLaw {
+    fn default() -> Self {
+        CdLaw { alpha: 0.0, cd_min: 0.0, cd_max: 1.0 }
+    }
+}
+
+impl CdLaw {
+    /// E-L03：流量係数．揚程と径の比は 1/4（開口面積がポートの面積で頭打ちになる所）で止める．
+    pub fn cd(&self, cd0: f64, lift: f64, d_v: f64) -> f64 {
+        stub!();
+        (cd0 - self.alpha * (lift / d_v).min(0.25)).clamp(self.cd_min, self.cd_max) // E-L03
+    }
+    /// 設定が正しいか：傾きが 0 以上，上下限が 0 ≤ 下限 ≤ 上限 ≤ 1，有効な開口面積が揚程について減らない（$C_{d,0} \ge \alpha/2$）．
+    pub fn valid(&self, cd0: f64) -> bool {
+        self.alpha >= 0.0 && self.alpha.is_finite() && self.cd_min >= 0.0 && self.cd_min <= self.cd_max && self.cd_max <= 1.0 && cd0 >= 0.5 * self.alpha
+    }
+}
+
 /// E-K03：点火の順序 `order`（気筒の番号 1〜4．既定 1–3–4–2）から，気筒 1〜4 の位相 $\Delta_n$ [rad]（S-13 の手順 1）．
 /// $k$ 番目に点火する気筒の位相は $(k-1)\cdot 180^\circ$．$\theta_n = \theta - \Delta_n$ なので，位相の大きい気筒ほど遅れて上死点に来る．
 /// 順序が 1〜4 の並べ替えでなければ `None`．

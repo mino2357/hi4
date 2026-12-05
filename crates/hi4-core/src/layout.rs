@@ -120,6 +120,9 @@ pub struct Inline4 {
     /// 触媒の担体（S-31 の手順 5．NA は集合管，過給は尾管に置く．既定は無し）
     pub catalyst: Option<Catalyst>,    /// 管の CFL 数（E-P12．既定 0.5．S-31 の標準の設定は 0.8）
     pub cfl: f64,
+    /// 弁の流量係数の式（E-L03．吸気，排気．既定は無し）と，掃気（E-Z15〜E-Z17．既定は無し）．S-08 の手順 10，11
+    pub valve_cd: Option<[crate::engine::CdLaw; 2]>,
+    pub scavenging: Option<crate::cylinder::Scavenging>,
 }
 
 /// 4 気筒の系の過給の設定（S-22 の手順 3，4，6．既定は推定）．
@@ -266,14 +269,15 @@ impl Inline4 {
     /// 標準の設定（S-31）の NA：G-05 の寸法，燃焼の定数，点火の制御，高負荷の増量，管の摩擦，排気の壁，触媒の担体．回転数と吸気の開口の比は，返った設定で変える．
     pub fn standard_na() -> Self {
         use crate::{CamPhase, Combustion, CylinderWall, Geometry, IgnitionControl, Injection, Valve};
-        let valve = |open: f64, d_v: f64| Valve { theta_o: open.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v, n_v: 2, cd: 0.7, phase: CamPhase::Fixed(0.0) };
+        // 弁の流量係数（E-L03．S-31 の手順 9 の 6）：吸気 C_d0 0.64，α 0.42．排気 C_d0 0.74，α 0.63
+        let valve = |open: f64, d_v: f64, cd: f64| Valve { theta_o: open.to_radians(), duration: 240f64.to_radians(), lmax: 0.009, d_v, n_v: 2, cd, phase: CamPhase::Fixed(0.0) };
         let comb = Combustion { c_b: 9.5, c_d: 1.4, x_k: 0.95, control: Some(IgnitionControl { margin: 0.9, ..Default::default() }), ..Default::default() };
         let c = CylinderConfig {
             name: "気筒".into(),
             geom: Geometry { bore: 0.084, stroke: 0.090, rod: 0.145, cr: 10.0 },
             offset: 0.0,
-            intake: valve(350.0, 0.033),
-            exhaust: valve(140.0, 0.028),
+            intake: valve(350.0, 0.033, 0.64),
+            exhaust: valve(140.0, 0.028, 0.74),
             combustion: Some(comb),
             wall: Some(CylinderWall::default()),
             injection: Some(Injection { phi_target: Some(1.0), ..Default::default() }),
@@ -287,6 +291,7 @@ impl Inline4 {
         e.exhaust_wall = Some(900.0);
         e.catalyst = Some(Catalyst::at(0.5));
         e.cfl = 0.8;
+        e.valve_cd = Some([crate::engine::CdLaw { alpha: 0.42, ..Default::default() }, crate::engine::CdLaw { alpha: 0.63, ..Default::default() }]);
         e
     }
 
@@ -335,6 +340,8 @@ impl Inline4 {
             exhaust_wall: None,
             catalyst: None,
             cfl: 0.5,
+            valve_cd: None,
+            scavenging: None,
         }
     }
 
@@ -569,6 +576,8 @@ impl Inline4 {
             fuel: self.fuel.clone(),
             losses: self.losses,
             loss_split: self.loss_split,
+            valve_cd: self.valve_cd,
+            scavenging: self.scavenging,
             ..Default::default()
         })
     }
@@ -766,6 +775,8 @@ impl Inline4 {
             fuel: self.fuel.clone(),
             losses: self.losses,
             loss_split: self.loss_split,
+            valve_cd: self.valve_cd,
+            scavenging: self.scavenging,
             compressors: vec![crate::turbo::Compressor { inlet: 1, outlet: 2, cfg: tc.comp, omega: w0, mdot0: 0.0 }],
             turbines: vec![crate::turbo::Turbine { inlet: 3, inlet2: twin.map(|t| t.1), outlet: 4, cfg: tc.turb, omega: w0 }],
             valves,

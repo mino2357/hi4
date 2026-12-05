@@ -93,6 +93,53 @@ fn k63_e_l02_valve_area() {
     assert_eq!(v2.area(0.1), seat);
 }
 
+/// K-149：弁の流量係数の式（E-L03）．α = 0 で揚程によらず C_d0．α > 0 で揚程と径の比の 1 次式，比が 1/4 を超えると一定，上下限の中．
+/// 標準の設定（S-31）の弁で，有効な開口面積 C_d A_v が，揚程 0 から最大まで減らない．減る所ができる設定などは，組み立てのときの誤り．
+#[test]
+fn k149_e_l03_discharge_coefficient() {
+    use hi4_core::CdLaw;
+    let d = 0.028;
+    let flat = CdLaw::default();
+    for l in [0.0, 0.001, 0.007, 0.009, 0.02] {
+        assert_eq!(flat.cd(0.7, l, d).to_bits(), 0.7f64.to_bits(), "K-149：α = 0 で流量係数が C_d0 でない（揚程 {l}）");
+    }
+    let law = CdLaw { alpha: 0.63, ..Default::default() };
+    for r in [0.0, 0.05, 0.2, 0.25] {
+        judge_a(&format!("K-149 C_d（L/d {r}）"), law.cd(0.74, r * d, d) - (0.74 - 0.63 * r), 4.0, 1.0);
+    }
+    for r in [0.2500001, 0.3, 0.321, 1.0] {
+        assert_eq!(law.cd(0.74, r * d, d).to_bits(), law.cd(0.74, 0.25 * d, d).to_bits(), "K-149：比が 1/4 を超えても流量係数が変わる（L/d {r}）");
+    }
+    let lim = CdLaw { alpha: 2.0, cd_min: 0.5, cd_max: 0.6 };
+    assert_eq!((lim.cd(0.74, 0.0, d), lim.cd(0.74, 0.25 * d, d)), (0.6, 0.5), "K-149：上下限");
+    // 標準の設定の弁：C_d A_v が揚程について減らない（頭打ちを止めないと，L/d > 1/4 で減る）
+    let e = hi4_core::Inline4::standard_turbo();
+    let laws = e.valve_cd.expect("標準の設定に流量係数の式が無い");
+    for (name, v, law) in [("吸気", &e.cylinder.intake, laws[0]), ("排気", &e.cylinder.exhaust, laws[1])] {
+        assert!(law.alpha > 0.0 && v.lmax / v.d_v > 0.25, "K-149：標準の設定の{name}弁が，この検査の前提（α > 0，最大の揚程が d/4 を超える）と違う");
+        let (mut prev, mut a_quarter) = (0.0, 0.0);
+        for k in 0..=9000 {
+            let l = v.lmax * k as f64 / 9000.0;
+            let a = law.cd(v.cd, l, v.d_v) * v.area(l);
+            assert!(a >= prev, "K-149：{name}弁の有効な開口面積が，揚程 {l} で減る（{a} < {prev}）");
+            if l <= 0.25 * v.d_v {
+                a_quarter = a;
+            }
+            prev = a;
+        }
+        println!("K-149 {name}：C_d0 {}，α {}．有効な開口面積は L/d = 1/4 で {:.2} mm²，最大の揚程（L/d {:.3}）で {:.2} mm²", v.cd, law.alpha, a_quarter * 1e6, v.lmax / v.d_v, prev * 1e6);
+        // 頭打ちの先は一定（1 弁あたりの面積 π d²/4 × C_d(1/4) × 弁の数）
+        judge_a(&format!("K-149 {name}：頭打ちの先の有効な面積"), prev - a_quarter, 8.0, prev);
+    }
+    // 設定の誤り
+    let mut ok_e = hi4_core::Inline4::standard_na();
+    assert!(ok_e.build().is_ok());
+    for (name, bad) in [("α < 0", CdLaw { alpha: -0.1, ..Default::default() }), ("C_d0 < α/2", CdLaw { alpha: 1.6, ..Default::default() }), ("下限 > 上限", CdLaw { alpha: 0.1, cd_min: 0.8, cd_max: 0.5 }), ("上限 > 1", CdLaw { alpha: 0.1, cd_min: 0.0, cd_max: 1.2 }), ("α が NaN", CdLaw { alpha: f64::NAN, ..Default::default() })] {
+        ok_e.valve_cd = Some([bad, CdLaw::default()]);
+        assert!(ok_e.build().is_err(), "K-149：誤りの設定を通した（{name}）");
+    }
+}
+
 /// K-64：カムの位相を変えると揚程の曲線が同じだけ移る（判定 A）．表では格子点で表の値，格子点の間で連続．
 #[test]
 fn k64_e_l01_cam_phase() {

@@ -163,6 +163,10 @@ pub struct SystemParts {
     pub losses: bool,
     /// 仕事で見た損失の分解を入れる（S-30．既定は切．損失の内訳と，回転数が一定の運転が要る）
     pub loss_split: bool,
+    /// 弁の流量係数の式（E-L03．S-08 の手順 10．吸気，排気．既定は無し＝揚程によらない．全部の気筒に同じ）
+    pub valve_cd: Option<[crate::engine::CdLaw; 2]>,
+    /// 掃気（E-Z15〜E-Z17．S-08 の手順 11．既定は無し＝すぐに完全に混ざる．全部の気筒に同じ）
+    pub scavenging: Option<crate::cylinder::Scavenging>,
 }
 
 /// 排気の温度の制限（S-16．E-N01，E-N02）．温度を測る所は管 `pipe` の端（`left` なら左）．流量は管の向き（+x）を正とする．
@@ -309,6 +313,8 @@ pub struct System {
     gas: Gas,
     real: Option<RealGas>,
     reactions: bool,
+    valve_cd: Option<[crate::engine::CdLaw; 2]>,
+    scav: Option<crate::cylinder::Scavenging>,
     t: f64,
     steps: u64,
     stopped: Option<SystemError>,
@@ -565,7 +571,7 @@ impl System {
     /// 材料から作る（気筒を含む．S-08）．
     pub fn build(parts: SystemParts) -> Result<Self, SystemError> {
         stub!();
-        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc, losses, loss_split } = parts;
+        let SystemParts { pipes, volumes, junctions, cylinders, links, engine, gas: gas_p, real: real_p, reactions: reactions_p, eta_ref, exhaust_limit, egr_probe, sensors, fuel, compressors, valves, turbines, shafts, boost, intercooler, throttle, recirc, losses, loss_split, valve_cd, scavenging } = parts;
         for sp in &sensors {
             let ok = pipes.get(sp.pipe).is_some_and(|(c, init)| c.real.is_some() && sp.cell < init.len());
             if !(ok && sp.cfg.tau_s >= 1e-3 && sp.cfg.tau_s.is_finite() && sp.cfg.g_af > 0.0 && sp.cfg.p_ref > 0.0 && sp.cfg.k_p >= 0.0 && sp.cfg.k_ref > 0.0) {
@@ -686,6 +692,14 @@ impl System {
         if cylinders.iter().any(|(c, _)| c.combustion.is_some()) && real.is_none() {
             return Err(SystemError::Config("燃焼には 6 成分の気体が要る"));
         }
+        if let Some(law) = valve_cd {
+            if cylinders.iter().any(|(c, _)| !(law[0].valid(c.intake.cd) && law[1].valid(c.exhaust.cd))) {
+                return Err(SystemError::Config("弁の流量係数の式の設定（傾きが 0 以上，上下限が 0 以上 1 以下，C_d0 ≥ α/2）"));
+            }
+        }
+        if scavenging.is_some_and(|sc| !sc.valid()) || (scavenging.is_some() && real.is_none()) {
+            return Err(SystemError::Config("掃気の設定（β ≥ 0，0 ≤ σ ≤ 1．6 成分の気体が要る）"));
+        }
         if cylinders.iter().any(|(c, _)| c.combustion.is_some_and(|cb| !(cb.x_k > 0.0 && cb.x_k <= 1.0))) {
             return Err(SystemError::Config("ノックの指標の区切り x_K は 0 より大きく 1 以下"));
         }
@@ -770,7 +784,9 @@ impl System {
                         let v = if intake { &c.cfg.intake } else { &c.cfg.exhaust };
                         let th = theta0 - c.cfg.offset;
                         let a_end = if side == 0 { cfg.area[0] } else { cfg.area[cfg.area.len() - 1] };
-                        let psi = v.cd * v.area(v.lift(th, v.phase.value(en.rpm, en.load))) / a_end; // E-E01
+                        let lift = v.lift(th, v.phase.value(en.rpm, en.load));
+                        let cd = valve_cd.map_or(v.cd, |law| law[if intake { 0 } else { 1 }].cd(v.cd, lift, v.d_v)); // E-L03
+                        let psi = cd * v.area(lift) / a_end; // E-E01
                         EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u }
                     }
                     Link::Turbine { index } => {
@@ -837,7 +853,7 @@ impl System {
                 return Err(SystemError::VolumeTooSmall { name: c.cfg.name.clone(), min: mn });
             }
         }
-        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default(), integ: f64::NAN }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, split: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
+        let mut s = System { pipes: sys_pipes, links, vols, juncs, cyls, engine, gas, real, reactions, valve_cd, scav: scavenging, t: 0.0, steps: 0, stopped: None, produced: [0.0; 2], qwall: 0.0, qwall0: 0.0, produced0: [0.0; 2], eta_ref, rot: [0.0; 3], rot0: [0.0; 3], rot_k: [0.0; 3], rot_saved: [0.0; 3], rot_acc: [0.0; 5], rot_acc0: [0.0; 5], ex_limit: exhaust_limit, phi_t: exhaust_limit.map(|x| x.phi_set).unwrap_or(f64::NAN), ex_acc: [0.0; 3], ex_acc0: [0.0; 3], ex_next: f64::INFINITY, ex_series: Default::default(), egr_probe, egr_acc: [0.0; 2], egr_acc0: [0.0; 2], egr_series: Default::default(), sens: vec![], fuel: None, comps: vec![], valves, comp_work: 0.0, comp_work0: 0.0, turbs: turbines.into_iter().map(|t| TurbRt { t, st: Default::default(), warm: Warm::default(), warm2: [Warm::default(); 2], cs: Default::default(), cs0: Default::default(), acc: [0.0; 4], acc0: [0.0; 4], series: Default::default(), scroll: None }).collect(), turb_work: 0.0, turb_work0: 0.0, shafts: shafts.into_iter().map(|s| ShaftRt { s, omega: s.omega0, w0: s.omega0, k: 0.0, clamps: 0, clamps0: 0 }).collect(), shaft_work: 0.0, shaft_work0: 0.0, boost: boost.map(|c| BoostRt { c, acc: [0.0; 2], acc0: [0.0; 2], series: Default::default(), integ: f64::NAN }), throttle, recirc: recirc.map(|c| RecircRt { c, open: false, open0: false, n: [0; 2], n0: [0; 2] }), loss: None, split: None, ic: intercooler.map(|p| IcRt { p, acc: [0.0; 8], acc0: [0.0; 8], pmin: [f64::INFINITY; 2], pmax: [f64::NEG_INFINITY; 2], series: Default::default() }) };
         for (t, sc) in s.turbs.iter_mut().zip(scrolls) {
             t.scroll = sc;
         }
@@ -1387,7 +1403,7 @@ impl System {
     }
 
     /// 気筒の状態をクランク角 `theta` で求め，弁につないだ管端の容器の値にする（S-08 の手順 4）．2 ゾーンで弁が開いていれば 1 ゾーンに混ぜる．
-    fn cylinder_states(&mut self, theta: f64, omega: f64) -> Result<(), usize> {
+    fn cylinder_states(&mut self, theta: f64, omega: f64, dt: f64) -> Result<(), usize> {
         let Some(en) = self.engine else { return Ok(()) };
         for (i, c) in self.cyls.iter_mut().enumerate() {
             let th = theta - c.cfg.offset;
@@ -1405,9 +1421,44 @@ impl System {
                     let v = if intake { &c.cfg.intake } else { &c.cfg.exhaust };
                     let th = theta - c.cfg.offset;
                     let a_end = self.pipes[i].end_flux_value(side == 0).1;
-                    let psi = v.cd * v.area(v.lift(th, v.phase.value(en.rpm, en.load))) / a_end; // E-E01，E-L01，E-L02
-                    let e = EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u };
-                    self.pipes[i].set_end_vessel(side == 0, e, st.gamma, st.r, st.h);
+                    let lift = v.lift(th, v.phase.value(en.rpm, en.load));
+                    let cd = self.valve_cd.map_or(v.cd, |law| law[if intake { 0 } else { 1 }].cd(v.cd, lift, v.d_v)); // E-L03
+                    let psi = cd * v.area(lift) / a_end; // E-E01，E-L01，E-L02
+                    let mut e = EndConfig { psi, p0: st.p, t0: st.t_u, y0: st.y_u };
+                    let (mut gam, mut rr, mut hh) = (st.gamma, st.r, st.h);
+                    // 掃気（E-Z15〜E-Z17．S-08 の手順 11）：1 ゾーンで，排気弁から外へ流れているとき，容器の組成と比 enthalpy を筒内の平均からずらす
+                    if let (Some(sc), Some(rg), false, false, true) = (self.scav, self.real.as_ref(), intake, st.two, psi > 0.0) {
+                        let (f, a) = self.pipes[i].end_flux_value(side == 0);
+                        let m_ex = if side == 0 { a * f.m } else { -a * f.m }; // 前の段の流束（管へ入る向きが正）
+                        if m_ex > 0.0 && (sc.beta > 0.0 || sc.sigma > 0.0) {
+                            // この気筒の吸気弁の管端：前の段の流量と，端のセルの組成と比 enthalpy
+                            let mut inlet = None;
+                            if sc.sigma > 0.0 {
+                                for (j, lj) in self.links.iter().enumerate() {
+                                    for (sj, lk) in lj.iter().enumerate() {
+                                        if matches!(*lk, Link::Cylinder { index: k, intake: true } if k == index) {
+                                            let pj = &self.pipes[j];
+                                            let (fj, aj) = pj.end_flux_value(sj == 0);
+                                            let mdot = if sj == 0 { -aj * fj.m } else { aj * fj.m };
+                                            if mdot > 0.0 {
+                                                let cell = if sj == 0 { 0 } else { pj.n() - 1 };
+                                                let w = pj.prim(cell);
+                                                let tj = pj.temperature(cell);
+                                                let mut warm = Warm::default();
+                                                let pr = rg.props(tj, w.rho, &w.y, &mut warm).map_err(|_| index)?;
+                                                inlet = Some(crate::cylinder::ScavengeIn { mdot, y: w.y, h: pr.e + pr.r * tj });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let o = crate::cylinder::scavenge(rg, &sc, &st.y_u, st.t_u, st.p, st.rho_u * st.v, m_ex, dt, inlet).map_err(|_| index)?;
+                            e.y0 = o.y;
+                            e.t0 = o.t;
+                            (gam, rr, hh) = (o.gamma, o.r, o.h);
+                        }
+                    }
+                    self.pipes[i].set_end_vessel(side == 0, e, gam, rr, hh);
                 }
             }
         }
@@ -1704,7 +1755,7 @@ impl System {
             }
             self.connect();
             crate::probe::at(crate::probe::CYL_STATE);
-            if let Err(i) = self.cylinder_states(th_s, om_s) {
+            if let Err(i) = self.cylinder_states(th_s, om_s, dt) {
                 let name = self.cyls[i].cfg.name.clone();
                 return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
             }
@@ -1926,7 +1977,7 @@ impl System {
             let t = self.t;
             return Err(self.abort_all(e.at(t)));
         }
-        if let Err(i) = self.cylinder_states(self.rot[0], self.rot[1]) {
+        if let Err(i) = self.cylinder_states(self.rot[0], self.rot[1], dt) {
             let name = self.cyls[i].cfg.name.clone();
             return Err(self.abort_all(SystemError::Cylinder { name, time: self.t }));
         }

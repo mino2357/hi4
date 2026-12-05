@@ -274,6 +274,103 @@ pub fn burn_rate(c: &Combustion, m_u: f64, th: f64, th_s: f64, th_e: f64, dtb: f
     m_u * c.a_w * (c.m_w + 1.0) / dtb * ((th - th_s) / dtb).powf(c.m_w) * omega.max(0.0) // E-X06
 }
 
+/// 掃気の設定（E-Z15〜E-Z17．S-08 の手順 11）：既燃ガスを多めに出す度合い $\beta$，吸気が混ざらずに抜ける割合 $\sigma$．既定はどちらも 0（すぐに完全に混ざる）．
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scavenging {
+    pub beta: f64,
+    pub sigma: f64,
+}
+
+impl Scavenging {
+    pub fn valid(&self) -> bool {
+        self.beta >= 0.0 && self.beta.is_finite() && (0.0..=1.0).contains(&self.sigma)
+    }
+}
+
+/// 掃気で決めた，排気弁の管端の容器の値．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScavengeOut {
+    /// 出る気体の組成 $Y_{ex}$，温度 $T_{ex}$（$h(T_{ex}, Y_{ex}) = h_{ex}$），比 enthalpy $h_{ex}$，抜ける割合 $w$
+    pub y: [f64; NY],
+    pub t: f64,
+    pub h: f64,
+    pub w: f64,
+    /// 容器の気体定数と，凍結した比熱比
+    pub r: f64,
+    pub gamma: f64,
+}
+
+/// 吸気弁の側の値（掃気．E-Z16，E-Z17）：流量 $\dot m_{in}$ [kg/s]，管端のセルの組成，比 enthalpy．
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScavengeIn {
+    pub mdot: f64,
+    pub y: [f64; NY],
+    pub h: f64,
+}
+
+/// E-Z15〜E-Z17：排気弁から出る気体の組成と比 enthalpy．`y`，`t`，`p`，`m` は筒内（1 ゾーン）の組成，温度，圧力，質量．`mdot_ex` は排気弁から出る流量（正），`dt` はステップの刻み．
+#[allow(clippy::too_many_arguments)]
+pub fn scavenge(rg: &RealGas, sc: &Scavenging, y: &[f64; NY], t: f64, p: f64, m: f64, mdot_ex: f64, dt: f64, inlet: Option<ScavengeIn>) -> Result<ScavengeOut, ThermoFail> {
+    stub!();
+    let mut warm = Warm::default();
+    let at = |yy: &[f64; NY], tt: f64, warm: &mut Warm| -> Result<(f64, crate::thermo::Props), ThermoFail> {
+        // 圧力 p，温度 tt の比 enthalpy（密度は状態方程式から．組成が密度による分を 1 回だけ入れ直す）
+        let pr0 = rg.props(tt, p / (rg.r_air() * tt), yy, warm)?;
+        let pr = rg.props(tt, p / (pr0.r * tt), yy, warm)?;
+        Ok((pr.e + pr.r * tt, pr))
+    };
+    // E-Z15：既燃ガスを多めに出す（成分 0，1 が未燃，2〜5 が既燃の側．x_b = 0，1 ではそのまま）
+    let mut yt = *y;
+    let (xu, xb) = (y[0] + y[1], y[2] + y[3]);
+    if sc.beta > 0.0 && xb > 0.0 && xu > 0.0 {
+        let cap = if mdot_ex > 0.0 && dt > 0.0 { m / (mdot_ex * dt) } else { f64::INFINITY };
+        let kappa = (1.0 + sc.beta).min(cap).max(1.0);
+        let xbe = (kappa * xb).min(1.0);
+        let (fu, fb) = ((1.0 - xbe) / xu, xbe / xb);
+        yt = [y[0] * fu, y[1] * fu, y[2] * fb, y[3] * fb, y[4] * fb, y[5] * fb]; // E-Z15
+    }
+    let (ht, prt) = at(&yt, t, &mut warm)?;
+    // E-Z16：吸気が混ざらずに抜ける分
+    let mut w = 0.0;
+    if let Some(i) = inlet {
+        if sc.sigma > 0.0 && i.mdot > 0.0 && mdot_ex > 0.0 {
+            w = (sc.sigma * i.mdot / mdot_ex).min(1.0);
+            if dt > 0.0 {
+                for k in 0..NY {
+                    if i.y[k] > 0.0 {
+                        w = w.min(m * y[k] / (mdot_ex * dt * i.y[k]));
+                    }
+                }
+            }
+            w = w.max(0.0);
+        }
+    }
+    if w == 0.0 {
+        return Ok(ScavengeOut { y: yt, t, h: ht, w, r: prt.r, gamma: (prt.cv + prt.r) / prt.cv });
+    }
+    let i = inlet.expect("抜ける割合が正なら吸気の側の値がある");
+    let mut ye = [0.0; NY];
+    for k in 0..NY {
+        ye[k] = (1.0 - w) * yt[k] + w * i.y[k]; // E-Z16
+    }
+    let h = (1.0 - w) * ht + w * i.h; // E-Z17
+    // 容器の温度：h(T_ex, Y_ex) = h_ex（Newton 法．傾きは凍結した定圧比熱）
+    let mut te = t;
+    for _ in 0..50 {
+        let (hh, pr) = at(&ye, te, &mut warm)?;
+        let d = (hh - h) / (pr.cv + pr.r);
+        te -= d;
+        if !(te.is_finite() && te > 0.0) {
+            return Err(ThermoFail::OutOfRange);
+        }
+        if d.abs() <= 1e-10 * te {
+            let (_, pr) = at(&ye, te, &mut warm)?;
+            return Ok(ScavengeOut { y: ye, t: te, h, w, r: pr.r, gamma: (pr.cv + pr.r) / pr.cv });
+        }
+    }
+    Err(ThermoFail::OutOfRange)
+}
+
 /// E-Y01〜E-Y04：Woschni の熱伝達率で求めた壁への熱（全体，未燃部，既燃部）[W]．
 /// `v_u` は未燃部の体積（1 ゾーンなら `v`）．`motored` は $p_r (V_r/V)^{1.33}$，`closed` は弁がどちらも閉じているか．
 #[allow(clippy::too_many_arguments)]
