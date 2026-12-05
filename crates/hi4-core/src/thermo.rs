@@ -562,6 +562,11 @@ impl RealGas {
     /// 温度，密度，組成での量（E-H01 の左辺，E-H02，E-H04）．
     pub fn props(&self, t: f64, rho: f64, y: &[f64; NY], warm: &mut Warm) -> Result<Props, ThermoFail> {
         stub!();
+        if t <= self.t_lo {
+            // 低温：組成は代数の解（温度に依らない）．平衡を解かないので，Gibbs の関数は要らない
+            let (b, nco, nno, _) = self.elements(y);
+            return Ok(self.props_low(t, y, &Self::algebraic(&b, nco, nno)));
+        }
         let at = AtT::new(t);
         let n = self.composition_at(&at, t, rho, y, warm)?;
         let yf = y[1].max(0.0);
@@ -582,6 +587,37 @@ impl RealGas {
             }
         }
         Ok(Props { e, r: RU * nt + yf * RU / self.m_f, cv, n, e_abs })
+    }
+
+    /// 低温（$T \le T_{lo}$）の量：組成 `alg`（代数の解）を与えて，使う種の $h$ と $c_p$ の多項式だけを計算する．
+    /// 式と足す順は `props` と同じ（値はビットまで同じ）．
+    #[inline]
+    fn props_low(&self, t: f64, y: &[f64; NY], alg: &[f64; NS]) -> Props {
+        let mut c = self.count.get();
+        c.low += 1;
+        self.count.set(c);
+        let yf = y[1].max(0.0);
+        let (mut e, mut cv) = if yf > 0.0 {
+            (yf * (h_rt(&self.fuel, t) - 1.0) * RU * t / self.m_f, yf * (cp_r(&self.fuel, t) - 1.0) * RU / self.m_f)
+        } else {
+            (0.0, 0.0)
+        };
+        let (it, k) = (1.0 / t, if t < 1000.0 { 0 } else { 1 });
+        let mut nt = 0.0;
+        let mut e_abs = e.abs();
+        for j in 0..NS {
+            if alg[j] != 0.0 {
+                let (c, a) = (&POLY[j][k], &COEF[j][k]);
+                let h = c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * c[4]))) + c[5] * it;
+                let cp = a[0] + t * (a[1] + t * (a[2] + t * (a[3] + t * a[4])));
+                let ej = alg[j] * (h - 1.0) * RU * t;
+                e += ej;
+                e_abs += ej.abs();
+                cv += alg[j] * (cp - 1.0) * RU;
+                nt += alg[j];
+            }
+        }
+        Props { e, r: RU * nt + yf * RU / self.m_f, cv, n: *alg, e_abs }
     }
 
     /// 比エントロピー [J/(kg·K)]（拘束した平衡の組成の 10 種と燃料の蒸気の，分圧での標準エントロピーの和．S-08 の手順 5 の 10）．
@@ -618,8 +654,12 @@ impl RealGas {
         let (mut lo_ok, mut hi_ok) = (false, false);
         let mut t = if t_guess > lo && t_guess < hi { t_guess } else { 1000.0 };
         let mut prev: Option<(f64, f64)> = None;
+        let alg = {
+            let (b, nco, nno, _) = self.elements(y);
+            Self::algebraic(&b, nco, nno)
+        };
         for _ in 0..100 {
-            let p = self.props(t, rho, y, warm)?;
+            let p = if t <= self.t_lo { self.props_low(t, y, &alg) } else { self.props(t, rho, y, warm)? };
             let fv = p.e - e;
             // 止める条件：残差が内部エネルギーの和の丸めの大きさ（32 u × 項の絶対値の和）以下か，挟んだ区間が温度の 4 u 以下
             if fv.abs() <= 32.0 * f64::EPSILON * p.e_abs {
@@ -678,8 +718,7 @@ impl RealGas {
             return Err(ThermoFail::OutOfRange);
         }
         if t0 <= self.t_lo {
-            let pr = self.props(t0, rho, y, warm)?;
-            return Ok((t0, pr));
+            return Ok((t0, self.props_low(t0, y, &alg)));
         }
         let mut t = if t_guess > T_MIN && t_guess < T_MAX { t_guess } else { t0 };
         let mut prev: Option<(f64, f64)> = None;

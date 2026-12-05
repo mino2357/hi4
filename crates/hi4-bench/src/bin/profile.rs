@@ -106,6 +106,8 @@ fn main() {
         ei += e.iters;
     }
     println!("  管端：解いた回数 {es}，反復 平均 {:.1}", ei as f64 / es.max(1) as f64);
+    // 結果の指紋（全部の量の和のビット．高速化の前後で比べる）
+    println!("  指紋：{}", s.totals().iter().map(|x| format!("{:016x}", x.to_bits())).collect::<Vec<_>>().join(" "));
     // 管ごとのセルの数と，刻みを決めている管（最後のステップの CFL の刻みが最小の管）
     let mut v: Vec<(usize, usize, f64)> = (0..s.n_pipes()).map(|i| (i, s.pipe(i).n(), s.pipe(i).last_dt())).collect();
     v.sort_by(|x, y| x.2.total_cmp(&y.2));
