@@ -241,7 +241,7 @@
 | `docs/changes/2026-11-28-turbo-maps.md` | 2017 |
 | `docs/changes/2026-11-29-cyl-wall-heat.md` | 692 |
 | `docs/changes/2026-11-29-friction.md` | 567 |
-| `docs/changes/2026-11-29-handover.md` | 12601 |
+| `docs/changes/2026-11-29-handover.md` | 13136 |
 | `docs/changes/2026-11-29-heat-balance.md` | 1272 |
 | `docs/changes/2026-11-29-impl-rules.md` | 453 |
 | `docs/changes/2026-11-29-impl-stage1a.md` | 8128 |
@@ -284,3 +284,4 @@
 | `docs/changes/2026-12-05-elb12-name.md` | 616 |
 | `docs/changes/2026-12-05-impl-stage7a.md` | 5164 |
 | `docs/changes/2026-12-05-impl-stage7b.md` | 7438 |
+| `docs/changes/2026-12-05-preset-review.md` | 6835 |
