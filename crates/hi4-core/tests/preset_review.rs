@@ -32,9 +32,11 @@ struct Case {
     /// 簡易計算の排気の温度 [K]（過給だけ）
     t03: f64,
     cycles: usize,
+    /// ウェイストゲートの制御のゲイン $k_{wg}$（S-22 の既定は 0.5）
+    kwg: f64,
 }
 
-const BASE: Case = Case { name: "", rpm: 3000.0, turbo: false, psi: 1.0, cb: 13.0, cd: 3.5, ex_wall: None, ic: false, g05: false, t03: 1100.0, cycles: 16 };
+const BASE: Case = Case { name: "", rpm: 3000.0, turbo: false, psi: 1.0, cb: 13.0, cd: 3.5, ex_wall: None, ic: false, g05: false, t03: 1100.0, cycles: 16, kwg: 0.5 };
 
 fn geom(u: Case) -> Geometry {
     if u.g05 {
@@ -56,7 +58,7 @@ fn build(u: Case) -> System {
     e.losses = true;
     e.loss_split = true;
     if u.turbo {
-        e.turbo = Some(TurboSetup { intercooler: u.ic.then(Intercooler::default), t03: u.t03, ..Default::default() });
+        e.turbo = Some(TurboSetup { intercooler: u.ic.then(Intercooler::default), t03: u.t03, k_wg: u.kwg, ..Default::default() });
     }
     let mut parts = e.parts().unwrap();
     if let Some(tw) = u.ex_wall {
@@ -219,4 +221,94 @@ fn measure_preset_candidate() {
         Case { name: "案 NA", rpm: 2000.0, psi: 0.05, ..na },
         Case { name: "案 NA", rpm: 2000.0, psi: 0.02, ..na },
     ]);
+}
+
+/// サイクルごとの系列を CSV に書く（制御の動きを見る）：過給圧の制御の記録，容積の圧力と温度，点火，触媒を置く位置の気体の温度．
+fn run_series(u: Case, file: &str) {
+    let mut s = build(u);
+    let period = 4.0 * PI / (u.rpm * PI / 30.0);
+    let g = geom(u);
+    let vd = 4.0 * PI / 4.0 * g.bore * g.bore * g.stroke;
+    // 触媒を置く位置（S-31 の案）：NA は集合管（管 9）の合流部から 0.5 m，過給は尾管（管 10）のタービンの出口から 0.3 m
+    let (pc, xc) = if u.turbo { (10, 0.3) } else { (9, 0.5) };
+    let cell = |p: usize, x: f64| (0..s.pipe(p).n()).min_by(|&a, &b| (s.pipe(p).x(a) - x).abs().total_cmp(&(s.pipe(p).x(b) - x).abs())).unwrap();
+    let (i_cat, i_col) = (cell(pc, xc), s.pipe(9).n() / 2);
+    log_line(file, "cycle,p_surge_kPa,p_comp_out_kPa,a_wg_ratio,n_tc_krpm,ign_deg,theta50_deg,ik_max,bmep_MPa,t_turbine_in_K,t_collector_K,t_precat_mean_K,t_precat_flow_K,t_precat_max_K,e_fuel_J");
+    let n_s = 720;
+    for k in 1..=u.cycles {
+        let (mut p0, mut p2, mut t3, mut tc, mut tm, mut mt, mut mf, mut tmax) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0f64);
+        for _ in 0..n_s {
+            s.step(period / n_s as f64).unwrap();
+            p0 += s.volume_state(0).p;
+            if u.turbo {
+                p2 += s.volume_state(2).p;
+                t3 += s.volume_state(3).t;
+            }
+            tc += s.pipe(9).temperature(i_col);
+            let (t, w) = (s.pipe(pc).temperature(i_cat), s.pipe(pc).prim(i_cat));
+            tm += t;
+            mt += w.rho * w.u * t;
+            mf += w.rho * w.u;
+            tmax = tmax.max(t);
+        }
+        if s.loss_series().count() < k {
+            s.step_once(f64::INFINITY).unwrap();
+        }
+        let r = *s.loss_series().last().unwrap();
+        let recs: Vec<_> = (0..4).map(|i| *s.cylinder(i).cycle_series().last().unwrap()).collect();
+        let mean = |f: &dyn Fn(&hi4_core::CycleRecord) -> f64| recs.iter().map(f).sum::<f64>() / 4.0;
+        let b = s.boost_series().last().copied();
+        let a_max = s.boost_control().map(|c| c.a_max).unwrap_or(1.0);
+        let n = n_s as f64;
+        log_line(
+            file,
+            &format!(
+                "{k},{:.2},{:.2},{:.4},{:.2},{:.2},{:.2},{:.3},{:.4},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}",
+                p0 / n / 1e3,
+                if u.turbo { p2 / n / 1e3 } else { f64::NAN },
+                b.map_or(f64::NAN, |b| b.a_wg / a_max),
+                b.map_or(f64::NAN, |b| b.omega * 30.0 / PI / 1e3),
+                mean(&|x| x.theta_ign).to_degrees(),
+                mean(&|x| x.theta_50.unwrap_or(f64::NAN)).to_degrees(),
+                recs.iter().map(|x| x.ik_e).fold(0.0, f64::max),
+                r.w_brake / vd / 1e6,
+                if u.turbo { t3 / n } else { f64::NAN },
+                tc / n,
+                tm / n,
+                mt / mf,
+                tmax,
+                r.e_fuel
+            ),
+        );
+    }
+}
+
+/// 制御の動きを見る系列（案の標準の設定）：過給の全負荷（3000，2000 rpm．80 サイクル），過給の部分負荷（開口の比 0.05），NA の全負荷．
+#[test]
+#[ignore]
+fn measure_preset_series() {
+    let na = Case { cb: 9.5, cd: 1.4, ex_wall: Some(900.0), g05: true, ..BASE };
+    let tc = Case { turbo: true, ic: true, t03: 1250.0, cycles: 80, ..na };
+    let all = [
+        (tc, "series_tc3000.csv"),
+        (Case { rpm: 2000.0, ..tc }, "series_tc2000.csv"),
+        (Case { psi: 0.05, cycles: 48, ..tc }, "series_tc3000_psi005.csv"),
+        (Case { cycles: 20, ..na }, "series_na3000.csv"),
+        (Case { kwg: 0.2, ..tc }, "series_tc3000_kwg02.csv"),
+        (Case { kwg: 0.1, ..tc }, "series_tc3000_kwg01.csv"),
+    ];
+    // HI4_CASES（番号をコンマで）で走らせるものを選び，HI4_THREADS で同時に走らせる数を決める（既定は全部，2）
+    let pick: Option<Vec<usize>> = std::env::var("HI4_CASES").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect());
+    let cases: Vec<_> = all.iter().enumerate().filter(|(i, _)| pick.as_ref().is_none_or(|p| p.contains(i))).map(|(_, c)| *c).collect();
+    let threads: usize = std::env::var("HI4_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let Some(&(c, f)) = cases.get(i) else { break };
+                run_series(c, f);
+            });
+        }
+    });
 }
